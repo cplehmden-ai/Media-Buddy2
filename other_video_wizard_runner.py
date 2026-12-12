@@ -27,10 +27,10 @@ def profile(video):
     return '4K' if h >= 1440 else '1080' if h >= 900 else '720' if h >= 650 else 'SD'
 
 def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_requested=lambda: False, immediate_requested=lambda: False):
-    source = Path(settings['source']).expanduser().resolve()
+    source = Path(settings['source']).expanduser().absolute()
     target = Path(settings['target']).expanduser().resolve()
     if not source.is_dir(): raise ValueError('Quellordner existiert nicht')
-    if source == target or source in target.parents or target in source.parents:
+    if source.resolve() == target or source.resolve() in target.parents or target in source.resolve().parents:
         raise ValueError('Quell- und Zielordner dürfen nicht identisch oder ineinander verschachtelt sein')
     if not target.is_dir(): raise ValueError('Zielordner existiert nicht')
     files = find_videos(source)
@@ -58,7 +58,8 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
         with log_file.open('a', encoding='utf-8') as handle:
             handle.write(line + '\n')
         notify('log', line, index, total)
-    start_run()
+    if not settings.get("_global_run"):
+        start_run()
     report(f'Start: {len(files)} Quelldatei(en); Quelle={source}; Ziel={target}')
     with tempfile.TemporaryDirectory(prefix='media_buddy_wizard_') as temp:
         temporary_config = Path(temp) / 'config.json'

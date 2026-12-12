@@ -1,5 +1,6 @@
 """Audio-only batch adapter for the existing WizardPage progress protocol."""
 from pathlib import Path
+from linked_media_walk import linked_files
 from music_recode_engine import PROFILES, recode_file
 from music_cue import find_cue_for_image, safe_track_name
 from tool_manager import get_tool
@@ -14,7 +15,7 @@ def run_music_recode_batch(settings, update, stop_after_file, stop_immediately):
     ffmpeg, ffprobe = get_tool('ffmpeg'), get_tool('ffprobe')
     if not ffmpeg or not ffprobe:
         return {'fatal': 'FFmpeg and FFprobe are required.'}
-    files = sorted((p for p in source.rglob('*') if p.is_file() and p.suffix.lower() in EXTENSIONS), key=lambda p: str(p).casefold())
+    files = sorted((p for p in linked_files(source) if p.is_file() and p.suffix.lower() in EXTENSIONS), key=lambda p: str(p).casefold())
     success = failed = skipped = 0
     reserved = set()
     for index, item in enumerate(files, 1):

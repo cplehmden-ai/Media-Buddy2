@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Media-Buddy V2 movie scraper: ChaptersDB movie chapters + resilient trailer download via yt-dlp Python API."""
 from __future__ import annotations
+import nfo_header
 from linked_media_walk import linked_files
 import re
 import html
@@ -319,7 +320,7 @@ def write_nfo(tree, target):
     fd, temp = tempfile.mkstemp(prefix='.mb_nfo_', suffix='.tmp', dir=target.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            tree.write(stream, encoding='utf-8', xml_declaration=True, short_empty_elements=False)
+            nfo_header.write(tree, stream, short_empty_elements=False)
         os.replace(temp, target)
     finally:
         if os.path.exists(temp):

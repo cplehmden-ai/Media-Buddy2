@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from linked_media_walk import linked_files
 from music_recode_controller import EXTENSIONS
 from music_recode_engine import PROFILES, recode_file
 from music_cue import find_cue_for_image, safe_track_name
@@ -81,15 +82,16 @@ def _scrape(settings, target, update, stop_after_file, stop_immediately):
                 except subprocess.TimeoutExpired:proc.kill();proc.wait()
 
 def run_music_wizard(settings, update, stop_after_file, stop_immediately):
-    source,target=Path(settings['source']).resolve(),Path(settings['target']).resolve()
+    source,target=Path(settings['source']).absolute(),Path(settings['target']).resolve()
     ffmpeg,ffprobe=get_tool('ffmpeg'),get_tool('ffprobe')
     if not ffmpeg or not ffprobe:
         return {'fatal':'FFmpeg and FFprobe are required.'}
     whitelist={str(c).strip().lower() for c in settings.get('music_whitelist',[]) if str(c).strip()}
     enabled=bool(settings.get('whitelist_enabled',True))
-    files=sorted((f for f in source.rglob('*') if f.is_file() and f.suffix.lower() in EXTENSIONS | {'.ape','.wv','.mka','.alac'}),key=lambda x:str(x).casefold())
+    files=sorted((f for f in linked_files(source) if f.is_file() and f.suffix.lower() in EXTENSIONS | {'.ape','.wv','.mka','.alac'}),key=lambda x:str(x).casefold())
     success=failed=skipped=0
-    start_run()
+    if not settings.get("_global_run"):
+        start_run()
     for index,item in enumerate(files,1):
         if stop_after_file() or stop_immediately():break
         update('file',item.name,index,len(files))

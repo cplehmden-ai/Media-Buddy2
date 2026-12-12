@@ -1,0 +1,23 @@
+{
+  "created": "2026-12-10T18:10:29",
+  "files": [
+    {
+      "source": "D:\\Media-Buddy_Arbeit\\Eingang\\Serien\\Heiter bis tödlich - Hubert und Staller\\S14E02.mp4",
+      "target": "D:\\Media-Buddy_Arbeit\\Ausgang\\Serien\\Heiter bis tödlich - Hubert und Staller\\S14E02.mkv",
+      "size": 1120792315,
+      "mtime_ns": 1796904481070000000,
+      "resolved_source": "D:\\Media-Buddy_Arbeit\\Eingang\\Serien\\Heiter bis tödlich - Hubert und Staller\\S14E02.mp4",
+      "dev": 9695914992675534727,
+      "ino": 14355223812381457
+    },
+    {
+      "source": "D:\\Media-Buddy_Arbeit\\Eingang\\Videos\\Modellbahn\\Modellbahnaustellung bei Möbel-Rieger in Gera (2026).mp4",
+      "target": "D:\\Media-Buddy_Arbeit\\Ausgang\\Videos\\Modellbahn\\Modellbahnaustellung bei Möbel-Rieger in Gera (2026).mkv",
+      "size": 5840882257,
+      "mtime_ns": 1796902550636407900,
+      "resolved_source": "D:\\Media-Buddy_Arbeit\\Eingang\\Videos\\Modellbahn\\Modellbahnaustellung bei Möbel-Rieger in Gera (2026).mp4",
+      "dev": 9695914992675534727,
+      "ino": 4222124650811277
+    }
+  ]
+}

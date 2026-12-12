@@ -15,11 +15,11 @@ import os
 import re
 import csv
 import tempfile
-from hdr_pipeline import inspect as inspect_hdr, restore as restore_hdr, HDRPipelineError
+from hdr_pipeline import inspect as inspect_hdr, restore as restore_hdr, HDRPipelineError, hdr_callbacks, check_cancel, set_hdr_duration
 from fractions import Fraction
 from ffmpeg_manager import run_tool
 
-from ffmpeg_manager import FFmpegError, discover_from_config, probe_json, run_ffmpeg
+from ffmpeg_manager import FFmpegCancelled, FFmpegError, discover_from_config, probe_json, run_ffmpeg
 from progress_manager import ProgressTracker, ffmpeg_position, format_duration
 from stream_optimizer import select_streams, normalize_language
 from recode_audio_bridge import plan_selected_audio, describe_audio_plan
@@ -607,6 +607,7 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
     hdr_info['format'] = 'HLG' if transfer == 'arib-std-b67' else 'HDR10' if transfer == 'smpte2084' else ('Dolby Vision' if dv_record else 'SDR')
     if video_mode == 'recode' and video.get('codec_name') == 'hevc':
         try:
+            set_hdr_duration(_duration(metadata))
             hdr_info = inspect_hdr(source, video, tools.ffmpeg, tools.ffprobe,
                                    Path(__file__).resolve().parent, _hdr_work,
                                    convert_p7=p7_conversion)
@@ -614,6 +615,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             if not p7_conversion:
                 raise
             dv_fallback_reason = str(exc)
+            if on_plan:
+                on_plan(f'[HDR WARNING] P7 -> P8.1 preflight failed: {exc}; falling back to original P7 streamcopy')
             print(f'[HDR WARNING] P7 -> P8.1 preflight failed: {exc}', file=sys.stderr, flush=True)
             print('[HDR WARNING] Falling back to original P7 video streamcopy.', file=sys.stderr, flush=True)
             video_mode = 'copy'
@@ -1070,6 +1073,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
                     result['command'] = [str(tools.ffmpeg), '-nostdin', '-hide_banner',
                                          '-nostats', '-progress', 'pipe:1', *args]
                     run_ffmpeg(tools, args, on_progress=progress_callback)
+            except FFmpegCancelled:
+                raise
             except FFmpegError as error:
                 message = str(error).lower()
                 if not encoder_failure(SimpleNamespace(stderr=message)) or not any(
@@ -1122,6 +1127,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
                 except HDRPipelineError as hdr_error:
                     if not p7_conversion:
                         raise
+                    if on_plan:
+                        on_plan(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}; falling back to original P7 streamcopy')
                     print(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}', file=sys.stderr, flush=True)
                     print('[HDR WARNING] Rebuilding output with original P7 video streamcopy.', file=sys.stderr, flush=True)
                     temp.unlink(missing_ok=True)
@@ -1158,6 +1165,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             if not cutting and exhaustive_analysis and not (deinterlace['applied'] or half_4k['applied']):
                 verify_timing(source_timing, output_timing)
             result['output_frame_timing'] = output_timing
+        except FFmpegCancelled:
+            raise
         except FFmpegError as hardware_error:
             if video_mode == 'copy' or encoder == software_encoder or not fallback_enabled:
                 raise
@@ -1184,6 +1193,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
                 except HDRPipelineError as hdr_error:
                     if not p7_conversion:
                         raise
+                    if on_plan:
+                        on_plan(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}; falling back to original P7 streamcopy')
                     print(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}', file=sys.stderr, flush=True)
                     print('[HDR WARNING] Rebuilding output with original P7 video streamcopy.', file=sys.stderr, flush=True)
                     temp.unlink(missing_ok=True)
@@ -1241,6 +1252,7 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         result['elapsed_seconds'] = round(time.monotonic() - start, 2)
         result['average_speed'] = round(output_duration / result['elapsed_seconds'], 2) if output_duration and result['elapsed_seconds'] else None
         result['hardware_encoding_used'] = video_mode != 'copy' and result['video_encoder'] != software_encoder
+        check_cancel()
         output_existed_before_publish = destination.exists()
         # Serialize publication of the same destination. The lock is acquired only
         # for the short commit phase; existing output remains intact during encoding.
@@ -1319,7 +1331,7 @@ def recode_file(source: str | Path, destination: str | Path, *,
             raise MissionError('mission must be RecodeMission, dict or JSON path')
         if Path(source).expanduser().resolve() != mission.source or Path(destination).expanduser().resolve() != mission.destination:
             raise MissionError('Mission source/destination differ from recode_file arguments')
-    with tempfile.TemporaryDirectory(prefix='media-buddy-hdr84-', dir=str(Path(destination).expanduser().resolve().parent)) as directory:
+    with hdr_callbacks(on_progress, on_plan), tempfile.TemporaryDirectory(prefix='media-buddy-hdr84-', dir=str(Path(destination).expanduser().resolve().parent)) as directory:
         return _recode_file_impl(source, destination, config_path=config_path,
                                  on_progress=on_progress, dry_run=dry_run,
                                  encoder_override=encoder_override,

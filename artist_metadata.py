@@ -4,6 +4,7 @@ The caller supplies a song-verified MusicBrainz ID. This module NEVER guesses
 an identity and NEVER modifies an existing artist.nfo.
 """
 from __future__ import annotations
+import nfo_header
 
 import html
 import os
@@ -136,7 +137,7 @@ def create_artist_nfo(session, folder, artist, mbid, *, audiodb_key='', lastfm_k
     # Exclusive create prevents overwriting an NFO created concurrently by Kodi.
     try:
         with target.open('xb') as stream:
-            tree.write(stream, encoding='utf-8', xml_declaration=True)
+            nfo_header.write(tree, stream)
         print(f'[ARTIST NFO] Created {target} | biography={"yes" if biography else "no"}')
         return True
     except FileExistsError:

@@ -5,6 +5,7 @@ Kodi metadata.musicvideos.python inspired: TheAudioDB track search, optional
 Last.fm enrichment, NFO and artwork. No Kodi runtime dependency.
 """
 from __future__ import annotations
+import nfo_header
 from linked_media_walk import linked_files
 import fnmatch
 import shutil
@@ -726,7 +727,7 @@ def _process_musicvideos(files, cfg, settings, keys, timeout, mb_resolver, compl
                          index=file_index, total=len(files))
                     tree = make_nfo(track, artist, title, plot, lastfm, artist_mbids)
                     ET.indent(tree, space='  ')
-                    tree.write(nfo, encoding='utf-8', xml_declaration=True, short_empty_elements=False)
+                    nfo_header.write(tree, nfo, short_empty_elements=False)
                     written += 1
                     print(f'[NFO] {nfo.name} | {artist} - {title}')
                     if completed_paths is not None: completed_paths.append(video)

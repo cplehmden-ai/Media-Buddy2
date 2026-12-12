@@ -56,17 +56,54 @@ class GlobalSettingsPage(QWidget):
         self._filenames()
         self._audio()
         self._tools()
-        page=QWidget()
-        l=QVBoxLayout(page)
-        l.addWidget(QLabel(_('This section will follow after video processing is complete.')))
-        l.addStretch()
-        self.pages.addWidget(page)
+        self._graphics()
         self.initial_preset_checks={name:check.isChecked() for name,check in self.preset_checks.items()}
         self.initial_rating_enabled=self.rating_enabled.isChecked()
         self.initial_ratings=copy.deepcopy(self._rating_values())
         row=QHBoxLayout(); row.addStretch()
         save=QPushButton(_('Save settings'));save.clicked.connect(self.save);row.addWidget(save)
         outer.addLayout(row)
+
+    def _graphics(self):
+        from photo_naming import DEFAULTS, name, validate
+        layout=self._tab('Graphics')
+        form=self._group(layout,_('Photo output filenames'))
+        fields={}
+        for k,label,kind,choices in (
+            ('Mode',_('Naming mode'),'choice',[(_('Keep original filenames'),'original'),(_('Use folder structure'),'structure'),(_('Custom pattern'),'custom')]),
+            ('Pattern',_('Filename pattern'),'text',None),
+            ('Separator',_('Folder separator'),'choice',[(x,x) for x in ('-','_',' ','.')]),
+            ('Digits',_('Number of digits'),'int',None),
+            ('Start',_('Starting number'),'int',None),
+            ('Scope',_('Numbering scope'),'choice',[(_('Per folder'),'folder'),(_('Entire collection'),'all')]),
+            ('Mapping',_('Create TXT mapping'),'bool',None)):
+            fields[k]=self._field(form,label,('PhotoNaming',k),kind,DEFAULTS[k],choices)
+        fields['Digits'].setRange(1,6)
+        help=QLabel(_('Variables: {original} original name; {root} root folder; {folder} parent folder; {subfolders} relative folders; {number} sequence; {year}, {month}, {day}, {date}, {camera} EXIF metadata. Missing metadata: unknown.')); help.setWordWrap(True); form.addRow(help)
+        preview=QLabel(); preview.setWordWrap(True); font=preview.font(); font.setBold(True); preview.setFont(font); form.addRow(preview)
+        custom_pattern=[fields['Pattern'].text()]
+        previous_mode=[fields['Mode'].currentData()]
+        self.controls=[(path,(lambda:custom_pattern[0]) if path==('PhotoNaming','Pattern') else reader) for path,reader in self.controls]
+        def refresh(*args):
+            mode=fields['Mode'].currentData()
+            if previous_mode[0]=='custom' and mode=='custom': custom_pattern[0]=fields['Pattern'].text()
+            display=custom_pattern[0] if mode=='custom' else '{original}' if mode=='original' else '{subfolders}_{number}'
+            previous_mode[0]=mode
+            fields['Pattern'].blockSignals(True); fields['Pattern'].setText(display); fields['Pattern'].blockSignals(False)
+            c={k:(w.currentData() if isinstance(w,QComboBox) else w.value() if isinstance(w,QSpinBox) else w.isChecked() if isinstance(w,QCheckBox) else w.text()) for k,w in fields.items()}
+            for k in ('Separator','Digits','Start','Scope','Mapping'): fields[k].setEnabled(c['Mode']!='original')
+            fields['Pattern'].setEnabled(c['Mode']=='custom')
+            try:
+                validate(c); root=Path('Graphics'); preview.setText(_('Filename preview')+': '+name(root,root/'Portraits'/'0A'/'DSC_2668.NEF',c['Start'],c,{'DateTimeOriginal':'2026:12:10','Model':'Nikon D7100'})+'.jpg')
+            except Exception as e: preview.setText(str(e))
+        for w in fields.values():
+            (w.currentIndexChanged if isinstance(w,QComboBox) else w.valueChanged if isinstance(w,QSpinBox) else w.toggled if isinstance(w,QCheckBox) else w.textChanged).connect(refresh)
+        refresh()
+        from photo_archive import DEFAULTS as archive_defaults
+        form=self._group(layout,_("Photo original archive"))
+        for k,label,kind in (("Enabled",_("Move original photos"),"bool"),("Raw",_("RAW archive folder"),"text"),("Original",_("Other original archive folder"),"text")):
+            self._field(form,label,("PhotoArchive",k),kind,archive_defaults[k])
+        layout.addStretch()
 
     def _tools(self):
         layout=self._tab('Tools')
@@ -437,6 +474,10 @@ class GlobalSettingsPage(QWidget):
                     if not isinstance(target[key],dict):raise ValueError(f'Kein JSON-Objekt: {key}')
                     target=target[key]
                 target[path[-1]]=value
+            from photo_naming import validate, settings
+            validate(settings(data.get('PhotoNaming',{})))
+            from photo_archive import settings as archive_settings
+            archive_settings(data.get('PhotoArchive',{}))
             music=data.get('Audio',{}).get('Music',{})
             extensions=music.get('Extensions',[])
             if not extensions or any(not isinstance(x,str) or not x.startswith('.') or len(x)<2 or not x[1:].isalnum() for x in extensions):

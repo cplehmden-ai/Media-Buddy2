@@ -22,13 +22,13 @@ def start_run():
 
 
 def add_success(source, target):
-    source, target = Path(source).resolve(), Path(target).resolve()
-    if source == target or not source.is_file() or not target.is_file():
+    source, target = Path(source).absolute(), Path(target).absolute()
+    if not source.is_file() or not target.is_file() or source.samefile(target):
         return
     stat = source.stat()
     data = load()
     files = data['files']
-    item = {'source': str(source), 'target': str(target), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+    item = {'source': str(source), 'target': str(target), 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'resolved_source': str(source.resolve()), 'dev': stat.st_dev, 'ino': stat.st_ino}
     files[:] = [f for f in files if f.get('source') != str(source)]
     files.append(item)
     _write(data)
@@ -48,14 +48,19 @@ def cleanup():
     result = {'deleted': 0, 'missing': 0, 'errors': []}
     for item in data['files']:
         src = Path(item['source'])
-        dst = Path(item['target'])
         try:
             if not src.exists():
                 result['missing'] += 1
                 continue
-            if not src.is_file() or src.resolve() == dst.resolve():
-                raise ValueError('Ungültiger Quellpfad oder identischer Zielpfad')
+            # The output may have been renamed or moved by the scraper.
+            # Output validation belongs to add_success, not deletion.
+            if not src.is_file():
+                raise ValueError('Quellpfad ist keine Datei')
             stat = src.stat()
+            if 'resolved_source' not in item:
+                raise ValueError('Legacy cleanup list: run processing again before deleting')
+            if str(src.resolve()) != item['resolved_source'] or (stat.st_dev, stat.st_ino) != (item['dev'], item['ino']):
+                raise ValueError('Source link or file identity changed')
             if stat.st_size != item['size'] or stat.st_mtime_ns != item['mtime_ns']:
                 raise ValueError('Quelldatei seit der Verarbeitung verändert')
             src.unlink()

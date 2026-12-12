@@ -9,3 +9,16 @@ smbprotocol
 
 # Audio metadata tagging (Test 191)
 mutagen
+
+# PhotoLab Test 58
+Pillow
+numpy
+opencv-contrib-python
+rawpy
+lensfunpy
+
+pyjpegxl==0.3.0
+
+onnxruntime
+
+pillow-heif

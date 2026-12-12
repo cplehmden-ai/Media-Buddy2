@@ -1,5 +1,8 @@
 """Test 205: music navigation and local NFO/artwork preview; no collection-wide edits."""
+import nfo_header
+from artwork_file_dialog import select_artwork_file
 from pathlib import Path
+from linked_media_walk import linked_files
 from urllib.parse import quote
 from datetime import datetime
 from mutagen import File as AudioFile
@@ -43,7 +46,7 @@ def _write_nfo(path,kind,values):
         el.text=value.strip()
     path.parent.mkdir(parents=True,exist_ok=True)
     ET.indent(root, space='  ')
-    ET.ElementTree(root).write(path,encoding='utf-8',xml_declaration=True)
+    nfo_header.write(ET.ElementTree(root), path)
 
 def _display_date(value):
     value=(value or '').strip()
@@ -816,7 +819,7 @@ class MusicHierarchy205(QWidget):
     def change_image(self,name):
         target,kind=self._target()
         if not target or (kind=='album' and name!='folder.jpg'):return
-        src,selected_filter=QFileDialog.getOpenFileName(self,_('Select artwork'),'','Images (*.jpg *.jpeg *.png)')
+        src,selected_filter=select_artwork_file(self, _('Select artwork'), 'Images (*.jpg *.jpeg *.png)')
         if not src:return
         import shutil
         dst=target/name
@@ -831,7 +834,7 @@ class MusicHierarchy205(QWidget):
         if not self.root or not self.root.is_dir():return
         from music_track_postprocess import _read, EXTENSIONS
         updated=[]
-        for path in self.root.rglob('*'):
+        for path in linked_files(self.root):
             if not path.is_file() or path.suffix.lower() not in EXTENSIONS:continue
             try:data=_read(path)
             except Exception:data={}
@@ -847,7 +850,7 @@ class MusicHierarchy205(QWidget):
         if not self.root or not self.root.is_dir():return
         folder=self._artist_folder(artist_name)
         if not folder or not folder.is_dir():return
-        for path in folder.rglob('*'):
+        for path in linked_files(folder):
             if not path.is_file() or path.suffix.lower() not in EXTENSIONS:continue
             try:data=_read(path)
             except Exception:data={}

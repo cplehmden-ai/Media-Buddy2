@@ -15,6 +15,7 @@ This second test writes episode NFO files only:
 """
 
 from __future__ import annotations
+import nfo_header
 from linked_media_walk import linked_files, linked_walk
 
 import json
@@ -1098,11 +1099,6 @@ def build_episode_nfo(series_id: int, series: dict, details: dict,
 def write_episode_nfo(path: Path, tree: ET.ElementTree) -> None:
     # ElementTree cannot emit standalone="yes" in the declaration in the exact
     # format wanted here, so write the small header ourselves.
-    created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    comment = (
-        f"<!--created on {created} - "
-        f"{SCRAPER_NAME} v{SCRAPER_VERSION}-->"
-    )
 
     xml_body = ET.tostring(
         tree.getroot(),
@@ -1111,8 +1107,7 @@ def write_episode_nfo(path: Path, tree: ET.ElementTree) -> None:
     )
 
     content = (
-        '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-        + comment + '\n'
+        nfo_header.header()
         + xml_body + '\n'
     )
     if not nfo_allowed(path):
@@ -1595,9 +1590,7 @@ def episode_thumb_path(video_path: Path, season: int, episode: int) -> Path:
 
 def write_legacy_multi_nfo(path: Path, trees: list[ET.ElementTree]) -> None:
     """Kodi <=21 legacy multi-root XML-like NFO (intentionally not valid XML)."""
-    created = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    header = ('<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-              f'<!--created on {created} - {SCRAPER_NAME} v{SCRAPER_VERSION}-->\n')
+    header = nfo_header.header()
     content = header + "".join(
         ET.tostring(t.getroot(), encoding="unicode", short_empty_elements=False) + "\n"
         for t in trees
@@ -1868,8 +1861,7 @@ def tmdb_write_tvshow(folder, series, ids):
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     content = ET.tostring(root, encoding="unicode", short_empty_elements=False)
     target_tmp = target.with_name(target.name + ".tmp")
-    target_tmp.write_text('<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-                      f'<!--created on {stamp} - Media-Buddy V2 Scraper Test12-->\n'
+    target_tmp.write_text(nfo_header.header()
                       + content + "\n", encoding="utf-8")
     target_tmp.replace(target)
     print(f"[NFO WRITE] {target.name}")
@@ -2408,8 +2400,7 @@ def write_tvshow_nfo(folder, series, series_id, client):
     ET.indent(root, space="  ")
     body = ET.tostring(root, encoding="unicode", short_empty_elements=False)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    header = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
-    header += f'<!--created on {stamp} - Media-Buddy V2 Scraper v0.1.0-test10b-->\n'
+    header = nfo_header.header()
     temp = target.with_name(target.name + ".tmp")
     temp.write_text(header + body + "\n", encoding="utf-8")
     temp.replace(target)

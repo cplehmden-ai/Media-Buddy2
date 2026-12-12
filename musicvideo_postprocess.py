@@ -3,6 +3,8 @@
 No scraper calls. Unknown XML nodes are preserved. Media originals are never deleted.
 """
 from __future__ import annotations
+import nfo_header
+from artwork_file_dialog import select_artwork_file
 from gui_i18n import _
 from postprocess_save_guard import can_autosave, report_save_failure
 
@@ -77,7 +79,7 @@ def _write_tree(tree, path):
     tmp = path.with_name(path.name + '.mb157.tmp')
     try:
         ET.indent(tree, space='  ')
-        tree.write(tmp, encoding='utf-8', xml_declaration=True)
+        nfo_header.write(tree, tmp)
         os.replace(tmp, path)
     finally:
         if tmp.exists():
@@ -133,7 +135,7 @@ class VideoArtworkPreview(ArtworkPreview):
 
     def choose(self):
         if not self.video: return
-        src, selected_filter = QFileDialog.getOpenFileName(self, _('Select artwork'), '', 'Bilder (*.jpg *.jpeg *.png *.webp *.bmp)')
+        src, selected_filter = select_artwork_file(self, _('Select artwork'), 'Bilder (*.jpg *.jpeg *.png *.webp *.bmp)')
         if not src: return
         from PySide6.QtGui import QImageReader
         im = QImageReader(src).read()
@@ -615,6 +617,7 @@ class MusicvideoPostprocess(QWidget):
         self.shared_artist_editor=MusicHierarchy205(self)
         self.views.addWidget(self.shared_artist_editor)
         self.video_list.currentRowChanged.connect(self.switch_video)
+        self.video_list.itemDoubleClicked.connect(self.play_selected_video)
         self.artist_list.currentRowChanged.connect(self.switch_artist)
 
     def browse(self):
@@ -674,6 +677,15 @@ class MusicvideoPostprocess(QWidget):
         dialog=CoverPicker(self.current,self)
         if dialog.exec()==QDialog.DialogCode.Accepted:
             for art in self.video_art:art.display_video(self.current)
+
+    def play_selected_video(self, item):
+        # Only act on the item actually loaded by the selection handler.
+        row = self.video_list.row(item)
+        if self.loading or not 0 <= row < len(self.videos):
+            return
+        if self.video_list.currentRow() != row or self.current != self.videos[row]:
+            return
+        self.play()
 
     def play(self):
         if not self.current:

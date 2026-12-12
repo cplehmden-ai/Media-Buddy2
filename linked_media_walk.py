@@ -1,84 +1,64 @@
-"""Traverse media folders including directory symlinks and Windows junctions.
-
-Paths returned retain the user-selected alias, so editing through a link works
-like editing through a normal directory. Cyclic links are not descended into.
-"""
+"""Link-aware media discovery; preserve logical paths, never modify files."""
+import os
+import warnings
 from pathlib import Path
 
 
-def linked_files(root: Path):
-    root = Path(root)
-    if not root.is_dir():
-        return
-    stack = [(root, frozenset())]
-    while stack:
-        folder, ancestors = stack.pop()
-        try:
-            identity = str(folder.resolve(strict=True))
-        except (OSError, RuntimeError):
-            continue
-        # Only prune ancestor loops; different aliases may intentionally point
-        # at the same folder and should remain independently accessible.
-        if identity in ancestors:
-            continue
-        ancestors = ancestors | {identity}
-        try:
-            entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
-        except (OSError, PermissionError):
-            continue
-        dirs = []
-        for entry in entries:
-            try:
-                if entry.is_dir():
-                    dirs.append(entry)
-                elif entry.is_file():
-                    yield entry
-            except (OSError, RuntimeError):
-                continue
-        for entry in reversed(dirs):
-            stack.append((entry, ancestors))
+def _identity(folder):
+    resolved = folder.resolve(strict=True)
+    stat = folder.stat()
+    return (stat.st_dev, stat.st_ino) if stat.st_ino else os.path.normcase(str(resolved))
 
 
-def linked_walk(root: Path):
-    """os.walk-compatible top-down traversal of linked directories.
-
-    Callers may prune traversal by modifying the yielded dirs list in place.
-    Cycles are blocked along each branch; separate aliases are preserved.
+def linked_walk(root: Path, *, unique=False, recursive=True, on_error=None):
+    """Top-down walk with mutable dirs, ancestor cycle protection and optional
+    physical-directory deduplication. Separate aliases are preserved by default.
     """
     root = Path(root)
-    if not root.is_dir():
-        return
     stack = [(root, frozenset())]
+    seen = set()
+    def report(exc):
+        if on_error is not None:
+            on_error(exc)
+        else:
+            warnings.warn(str(exc), RuntimeWarning, stacklevel=2)
     while stack:
         folder, ancestors = stack.pop()
         try:
-            identity = str(folder.resolve(strict=True))
-        except (OSError, RuntimeError):
+            identity = _identity(folder)
+            if identity in ancestors or (unique and identity in seen):
+                continue
+            entries = sorted(folder.iterdir(), key=lambda p: (p.name.casefold(), p.name))
+        except (OSError, RuntimeError) as exc:
+            report(exc)
             continue
-        if identity in ancestors:
-            continue
-        next_ancestors = ancestors | {identity}
-        try:
-            entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
-        except (OSError, RuntimeError):
-            continue
+        seen.add(identity)
+        branch = ancestors | {identity}
         dirs, files = [], []
         for entry in entries:
             try:
                 if entry.is_dir():
-                    dirs.append(entry.name)
+                    if recursive and _identity(entry) not in branch:
+                        dirs.append(entry.name)
                 elif entry.is_file():
                     files.append(entry.name)
-            except (OSError, RuntimeError):
-                continue
+                elif entry.is_symlink():
+                    report(OSError(f'Broken link: {entry}'))
+            except (OSError, RuntimeError) as exc:
+                report(exc)
         yield str(folder), dirs, files
         for name in reversed(dirs):
-            child = folder / name
-            if child.is_dir():
-                stack.append((child, next_ancestors))
+            stack.append((folder / name, branch))
 
 
-def linked_dirs(root: Path):
-    for folder, dirs, _ in linked_walk(root):
-        for name in dirs:
+def linked_files(root: Path, **options):
+    for folder, _, files in linked_walk(root, **options):
+        for name in files:
             yield Path(folder) / name
+
+
+def linked_dirs(root: Path, **options):
+    for folder, _, _ in linked_walk(root, **options):
+        path = Path(folder)
+        if path != Path(root):
+            yield path

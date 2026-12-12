@@ -5,6 +5,7 @@ Only call this after a normal video+audio+subtitle MKV has been staged.
 """
 from __future__ import annotations
 import hashlib
+import math
 import json
 import os
 import re
@@ -13,6 +14,108 @@ import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from ffmpeg_manager import FFmpegCancelled, _cancel_event
+
+_context = ContextVar("hdr_context", default=(None, None, None))
+
+@contextmanager
+def hdr_callbacks(progress=None, log=None):
+    token = _context.set((progress, log, None))
+    try:
+        yield
+    finally:
+        _context.reset(token)
+
+def _log(message, **kwargs):
+    print(message, **kwargs)
+    callback = _context.get()[1]
+    if callback:
+        callback(message)
+
+def set_hdr_duration(duration):
+    progress, log, _old = _context.get()
+    _context.set((progress, log, duration))
+
+def check_cancel():
+    event = _cancel_event()
+    if event is not None and event.is_set():
+        raise FFmpegCancelled("HDR processing cancelled by user")
+
+def _capture(cmd, *, timeout=None, stage=None):
+    """Poll even silent tools; always reap before temporary directory cleanup."""
+    check_cancel()
+    cmd = [str(v) for v in cmd]
+    name = Path(cmd[0]).stem.lower()
+    if stage is None:
+        if name == "ffmpeg":
+            stage = "HDR: Extracting HEVC stream"
+        elif name == "ffprobe":
+            stage = "HDR: Scanning video packets" if "-show_packets" in cmd else "HDR: Verifying metadata"
+        elif name == "mkvmerge":
+            stage = "HDR: Muxing video"
+        elif "extract-rpu" in cmd:
+            stage = "HDR: Extracting and converting Dolby Vision RPU" if "-m" in cmd else "HDR: Extracting Dolby Vision RPU"
+        elif "inject-rpu" in cmd:
+            stage = "HDR: Injecting Dolby Vision RPU"
+        elif "extract" in cmd:
+            stage = "HDR: Extracting HDR10+ metadata"
+        elif "inject" in cmd:
+            stage = "HDR: Injecting HDR10+ metadata"
+        else:
+            stage = "HDR: Verifying metadata"
+    callback, _log_callback, duration = _context.get()
+    # FFmpeg progress is separate from its media output; extraction has no JSON parser.
+    if name == "ffmpeg" and callback and duration:
+        cmd[1:1] = ['-nostats', '-progress', 'pipe:1']
+    start = time.monotonic()
+    last = -1.0
+    percent = None
+    frames = 0
+    last_frame_report = 0.0
+    _log(f"[HDR stage] {stage}", flush=True)
+    # Separate file handles avoid blocking reads and Windows pipe-reader timeouts.
+    with tempfile.TemporaryDirectory(prefix='mb-hdr-progress-') as scratch:
+        capture = Path(scratch)/'output.txt'
+        with capture.open('wb') as writer, capture.open('rb') as reader:
+            with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=writer,
+                                  stderr=subprocess.STDOUT) as proc:
+                try:
+                    while True:
+                        check_cancel()
+                        elapsed = time.monotonic()-start
+                        chunk = reader.read().decode('utf-8', errors='replace')
+                        if name == 'ffmpeg' and duration:
+                            matches = re.findall(r'out_time_us=(\d+)', chunk)
+                            if matches:
+                                percent = min(100., 100*int(matches[-1])/1e6/duration)
+                        elif name == 'mkvmerge':
+                            matches = re.findall(r'Progress:\s*(\d+)%', chunk)
+                            if matches:
+                                percent = min(100., float(matches[-1]))
+                        elif '-show_frames' in cmd:
+                            frames += chunk.count('"best_effort_timestamp_time"')
+                            if elapsed-last_frame_report >= 10:
+                                _log(f"[HDR 222] {frames} frames, {frames/max(elapsed, .001):.1f} fps, elapsed={elapsed:.0f} s", flush=True)
+                                last_frame_report = elapsed
+                        if callback and elapsed-last >= 1:
+                            callback(dict(phase='hdr', hdr_stage=stage, hdr_elapsed=elapsed,
+                                          percent=percent, hdr_remaining=(elapsed*(100-percent)/percent if percent else None)))
+                            last = elapsed
+                        if timeout is not None and elapsed >= timeout:
+                            raise subprocess.TimeoutExpired(cmd, timeout)
+                        if proc.poll() is not None:
+                            break
+                        time.sleep(.25)
+                    check_cancel()
+                    reader.seek(0)
+                    output = reader.read().decode('utf-8', errors='replace')
+                    return subprocess.CompletedProcess(cmd, proc.returncode, output)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
 
 class HDRPipelineError(RuntimeError): pass
 
@@ -25,18 +128,20 @@ def _tool(root: Path, name: str) -> str:
 
 def _run(*cmd):
     start=time.perf_counter()
-    p=subprocess.run([str(v) for v in cmd],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
+    p=_capture(cmd)
     duration=time.perf_counter()-start
     name=Path(str(cmd[0])).stem.lower()
     action=next((str(v) for v in cmd[1:] if str(v) in ('extract-rpu','inject-rpu','extract','inject')), '')
-    print(f'[HDR timing] {name} {action}: {duration:.2f} s (exit={p.returncode})', flush=True)
+    _log(f'[HDR timing] {name} {action}: {duration:.2f} s (exit={p.returncode})', flush=True)
     if p.returncode: raise HDRPipelineError('Command failed ('+str(p.returncode)+'): '+subprocess.list2cmdline([str(v) for v in cmd])+'\n'+p.stdout[-3000:])
     return p.stdout
 
 def _hash(p):
     h=hashlib.sha256()
     with open(p,'rb') as f:
-        for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
+        for block in iter(lambda:f.read(1024*1024),b''):
+            check_cancel()
+            h.update(block)
     return h.hexdigest()
 
 def _rpu_first_difference(a: Path, b: Path) -> str:
@@ -59,15 +164,13 @@ def _rpu_summary(root: Path, path: Path, label: str) -> None:
     """Best-effort diagnosis; summary output must not weaken fail-closed checks."""
     try:
         tool = _tool(root, 'dovi_tool')
-        proc = subprocess.run([tool, 'info', '-s', '-i', str(path)],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors='replace', timeout=45)
+        proc = _capture([tool, 'info', '-s', '-i', str(path)], timeout=45)
         if proc.returncode == 0:
-            print(f'[HDR diagnostic] {label} summary:\n{proc.stdout.strip()[-1800:]}', flush=True)
+            _log(f'[HDR diagnostic] {label} summary:\n{proc.stdout.strip()[-1800:]}', flush=True)
         else:
-            print(f'[HDR diagnostic] {label} summary unavailable (exit={proc.returncode})', flush=True)
+            _log(f'[HDR diagnostic] {label} summary unavailable (exit={proc.returncode})', flush=True)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f'[HDR diagnostic] {label} summary unavailable: {exc}', flush=True)
+        _log(f'[HDR diagnostic] {label} summary unavailable: {exc}', flush=True)
 
 
 def _rpu_frame_count(root: Path, rpu: Path) -> int:
@@ -86,15 +189,19 @@ def _preflight_p7_alignment(info: dict, ffprobe: Path, root: Path) -> None:
     also caches the expensive source PTS scan for the final verification.
     """
     rpu_count = _rpu_frame_count(root, info['rpu'])
-    pts = _frame_timestamps(ffprobe, info['input_path'])
+    pts, method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'P7 source', expected_count=rpu_count)
+    info['source_pts_method'] = method
     info['source_pts'] = pts
     info['source_rpu_count'] = rpu_count
     delta = len(pts) - rpu_count
-    print(f'[HDR preflight] P7 source decoded frames={len(pts)}, converted RPU entries={rpu_count}, delta={delta:+d}', flush=True)
+    _log(f'[HDR preflight] P7 source timing entries={len(pts)}, converted RPU entries={rpu_count}, delta={delta:+d}', flush=True)
     if delta:
         # A small numeric difference is not sufficient: require an isolated
         # suffix gap in the source HEVC NAL order (95H analysis).
-        from test95h_dv_injection import nal_summary
+        try:
+            from test95h_dv_injection import nal_summary
+        except ImportError as exc:
+            raise HDRPipelineError("P7 suffix mismatch: NAL verification helper unavailable; refusing conversion") from exc
         structure = nal_summary(info['source_hevc'])
         missing = structure['zeros']
         intervals = [b-a for a,b in zip(pts,pts[1:])]
@@ -104,14 +211,14 @@ def _preflight_p7_alignment(info: dict, ffprobe: Path, root: Path) -> None:
         accepted = (0 < delta <= limit and len(missing) == delta and suffix
                     and structure['pictures'] == len(pts) and structure['rpus'] == rpu_count
                     and not structure['multiple'])
-        print(f'[HDR preflight 95J] missing_NAL_order={missing}, tolerance_frames={limit}, '
+        _log(f'[HDR preflight 95J] missing_NAL_order={missing}, tolerance_frames={limit}, '
               f'tolerance_seconds=0.25, suffix={suffix}, accepted={accepted}', flush=True)
         if not accepted:
             raise HDRPipelineError(f'P7 RPU/frame mismatch: frames={len(pts)}, RPU={rpu_count}, '
                                    f'missing={missing}; not eligible for 95J suffix tolerance')
         info['rpu_tolerance_95j'] = {'missing':missing, 'frames':delta, 'limit':limit,
                                      'seconds':delta/fps}
-        print('[HDR WARNING] Experimental 95J suffix-RPU tolerance accepted; '
+        _log('[HDR WARNING] Experimental 95J suffix-RPU tolerance accepted; '
               'dovi_tool may fill missing RPU entries. Output will be checked.', flush=True)
 
 
@@ -157,7 +264,7 @@ def inspect(source: Path, video: dict, ffmpeg: Path, ffprobe: Path, root: Path, 
     if kind=='HDR10':
         hdrtool=_tool(root,'hdr10plus_tool')
         hdr=work/'original_hdr10plus.json'
-        proc=subprocess.run([hdrtool,'extract',str(hevc),'-o',str(hdr)],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
+        proc=_capture([hdrtool,'extract',str(hevc),'-o',str(hdr)])
         if proc.returncode==0 and hdr.is_file() and hdr.stat().st_size:
             scene=_scene(hdr)
             if scene:
@@ -170,9 +277,20 @@ def inspect(source: Path, video: dict, ffmpeg: Path, ffprobe: Path, root: Path, 
 
 def _frame_timestamps(ffprobe, path: Path) -> list[float]:
     """Decoded presentation timestamps, in display order (seconds)."""
-    data = json.loads(_run(ffprobe, '-v', 'error', '-select_streams', 'v:0',
-                           '-show_frames', '-show_entries',
-                           'frame=best_effort_timestamp_time', '-of', 'json', path))
+    # Test 222: explicitly enable decoder threading, keeping the full 95J
+    # decoded-frame validation and its original JSON parser unchanged.
+    threads = min(16, max(1, os.cpu_count() or 1))
+    cmd = [str(v) for v in (ffprobe, '-v', 'error', '-threads', threads,
+                           '-select_streams', 'v:0', '-show_frames', '-show_entries',
+                           'frame=best_effort_timestamp_time', '-of', 'json', path)]
+    start = time.perf_counter()
+    _log(f'[HDR 222] Frame scan started: {path.name}, decoder threads={threads}', flush=True)
+    proc = _capture(cmd, stage="HDR: Decoding video frames")
+    output = proc.stdout
+    if proc.returncode:
+        raise HDRPipelineError(f'Frame scan failed ({proc.returncode}): {output[-3000:]}')
+    _log(f'[HDR 222] Frame scan finished: {path.name}, {time.perf_counter()-start:.2f} s', flush=True)
+    data = json.loads(output)
     values = []
     for frame in data.get('frames', []):
         ts = frame.get('best_effort_timestamp_time')
@@ -201,21 +319,27 @@ def _packet_timestamps(ffprobe, path: Path) -> list[float]:
         ts = packet.get('pts_time')
         if ts is None or ts == 'N/A':
             raise HDRPipelineError('Video packet without PTS')
-        values.append(float(ts))
+        value = float(ts)
+        if not math.isfinite(value):
+            raise HDRPipelineError("Nonfinite packet PTS")
+        values.append(value)
     values.sort()
     if any(b <= a for a, b in zip(values, values[1:])):
         raise HDRPipelineError('Duplicate/nonmonotonic packet PTS')
     return values
 
 
-def _timestamps_fast_or_decode(ffprobe, path: Path, label: str) -> tuple[list[float], str]:
+def _timestamps_fast_or_decode(ffprobe, path: Path, label: str, expected_count: int | None = None) -> tuple[list[float], str]:
     """Use packet PTS when valid, otherwise retain the 95J decoded-frame path."""
     try:
+        _log(f"[HDR 223] {label}: packet scan started", flush=True)
         pts = _packet_timestamps(ffprobe, path)
-        print(f'[HDR 95K] {label}: fast packet PTS, entries={len(pts)}', flush=True)
+        if expected_count is not None and len(pts) != expected_count:
+            raise HDRPipelineError(f"Packet count {len(pts)} differs from expected {expected_count}")
+        _log(f'[HDR 223] {label}: fast packet PTS, entries={len(pts)}', flush=True)
         return pts, 'packet'
     except (HDRPipelineError, ValueError, KeyError, TypeError) as exc:
-        print(f'[HDR 95K] {label}: packet scan unsuitable ({exc}); decoding frames', flush=True)
+        _log(f'[HDR 223] {label}: packet scan unsuitable ({exc}); decoding frames', flush=True)
         return _frame_timestamps(ffprobe, path), 'decoded'
 
 
@@ -231,31 +355,21 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     if not staged_mkv.suffix.lower()=='.mkv': raise HDRPipelineError('Dynamic HDR reinjection requires MKV')
     encoded=work/'encoded.hevc'
     _run(ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-i',staged_mkv,'-map','0:v:0','-c:v','copy','-bsf:v','hevc_mp4toannexb','-f','hevc',encoded)
-    # Avoid three expensive raw-HEVC ffprobe -count_frames passes. We already
-    # need decoded source/staged/final PTS, which give us frame counts as well.
-    # Keep the complete decoded-frame PTS checks: never rely on header estimates.
-    # A raw HEVC stream has no original timestamps. Capture them from the
-    # staged MKV before reinjection and supply explicit timestamps to mkvmerge.
-    # 95K: P7 conversion keeps the fully decoded 95J reference path.
-    # For P8.1/HDR10+ use fast container packet timestamps; fall back on
-    # decoded-frame timestamps when packet timing is incomplete or ambiguous.
-    fast_timing = not info.get('convert_p7')
+    # P7 uses packet timing only when source packet count agrees with RPU count.
+    # If source required decoding, keep decoded checks for the entire P7 path.
+    source_pts = info.get('source_pts')
+    if source_pts is None:
+        source_pts, source_method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'source')
+    else:
+        source_method = info.get('source_pts_method', 'decoded')
+        _log(f'[HDR performance] Reusing {len(source_pts)} preflight source PTS', flush=True)
+    source_count = len(source_pts)
+    fast_timing = not info.get('convert_p7') or source_method == 'packet'
     if fast_timing:
-        staged_pts, staged_method = _timestamps_fast_or_decode(ffprobe, staged_mkv, 'staged')
+        staged_pts, staged_method = _timestamps_fast_or_decode(ffprobe, staged_mkv, 'staged', expected_count=source_count)
     else:
         staged_pts = _frame_timestamps(ffprobe, staged_mkv)
         staged_method = 'decoded'
-    source_pts = info.get('source_pts')
-    if source_pts is None:
-        if fast_timing:
-            source_pts, source_method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'source')
-        else:
-            source_pts = _frame_timestamps(ffprobe, info['input_path'])
-            source_method = 'decoded'
-    else:
-        source_method = 'decoded'
-        print(f'[HDR performance] Reusing {len(source_pts)} preflight source PTS; avoiding duplicate full decode', flush=True)
-    source_count = len(source_pts)
     if info.get('source_rpu_count') is not None and info['source_rpu_count'] != source_count and not info.get('rpu_tolerance_95j'):
         raise HDRPipelineError('Source RPU count changed since preflight')
     if len(staged_pts) != source_count:
@@ -264,7 +378,7 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
             f'source frames={source_count}; refusing unsafe RPU alignment')
     if info['hdr10plus'] and len(_scene(info['hdr_json'])) != source_count:
         raise HDRPipelineError('HDR10+ source frame mismatch')
-    print(f'[HDR performance] source/staged PTS entries: {source_count}/{len(staged_pts)} '
+    _log(f'[HDR performance] source/staged PTS entries: {source_count}/{len(staged_pts)} '
           f'(source={source_method}, staged={staged_method})', flush=True)
     # A re-encode can alter the timestamps without dropping frames (notably
     # iPhone variable-frame-rate video). Keep the *source* presentation timing
@@ -276,7 +390,7 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     first_changed = next((i for i,v in enumerate(offsets) if abs(v)>0.003), None)
     timing_restored = first_changed is not None
     if timing_restored:
-        print('HDR timing: staged PTS differs from source; restoring original VFR timestamps. '
+        _log('HDR timing: staged PTS differs from source; restoring original VFR timestamps. '
               f'frames={source_count}, first_mismatch_frame={first_changed}, '
               f'max_delta_ms={max_delta*1000:.3f}', flush=True)
     timestamps_file = work/'video_timestamps.txt'
@@ -297,11 +411,11 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     verify_hevc=work/'verify.hevc'
     _run(ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-i',rebuilt,'-map','0:v:0','-c:v','copy','-bsf:v','hevc_mp4toannexb','-f','hevc',verify_hevc)
     if fast_timing:
-        final_pts, final_method = _timestamps_fast_or_decode(ffprobe, rebuilt, 'rebuilt')
+        final_pts, final_method = _timestamps_fast_or_decode(ffprobe, rebuilt, 'rebuilt', expected_count=source_count)
     else:
         final_pts = _frame_timestamps(ffprobe, rebuilt)
         final_method = 'decoded'
-    print(f'[HDR 95K] timing methods: source={source_method}, staged={staged_method}, final={final_method}', flush=True)
+    _log(f'[HDR 223] timing methods: source={source_method}, staged={staged_method}, final={final_method}', flush=True)
     if len(final_pts) != source_count: raise HDRPipelineError(f'MKV frame count mismatch: expected={source_count}, actual={len(final_pts)}')
     # mkvmerge timestamps v2 is relative to the first source PTS.
     if len(final_pts) != len(source_pts) or any(
@@ -327,18 +441,18 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
             actual_bytes=got.read_bytes()
             if not actual_bytes.startswith(original_bytes):
                 raise HDRPipelineError('95J: original converted RPU payload is not an exact prefix')
-            print(f'[HDR 95J] Verified {source_count} output RPUs; original {info["source_rpu_count"]} '
+            _log(f'[HDR 95J] Verified {source_count} output RPUs; original {info["source_rpu_count"]} '
                   'RPU entries retained as binary prefix; appended entries validated by count.', flush=True)
         elif actual_hash!=expected_hash:
-                print('[HDR diagnostic] RPU mismatch after mux; checking whether the change happened during injection or muxing.', flush=True)
+                _log('[HDR diagnostic] RPU mismatch after mux; checking whether the change happened during injection or muxing.', flush=True)
                 injected_rpu=work/'diagnostic_injected_rpu.bin'
                 _run(_tool(root,'dovi_tool'),'extract-rpu','-i',dv,'-o',injected_rpu)
                 injected_hash=_hash(injected_rpu)
-                print(f'[HDR diagnostic] expected converted RPU: bytes={info["rpu"].stat().st_size}, sha256={expected_hash}',flush=True)
-                print(f'[HDR diagnostic] after injection:      bytes={injected_rpu.stat().st_size}, sha256={injected_hash}',flush=True)
-                print(f'[HDR diagnostic] after mux:            bytes={got.stat().st_size}, sha256={actual_hash}',flush=True)
-                print('[HDR diagnostic] expected vs injected: '+_rpu_first_difference(info['rpu'],injected_rpu), flush=True)
-                print('[HDR diagnostic] injected vs mux: '+_rpu_first_difference(injected_rpu,got), flush=True)
+                _log(f'[HDR diagnostic] expected converted RPU: bytes={info["rpu"].stat().st_size}, sha256={expected_hash}',flush=True)
+                _log(f'[HDR diagnostic] after injection:      bytes={injected_rpu.stat().st_size}, sha256={injected_hash}',flush=True)
+                _log(f'[HDR diagnostic] after mux:            bytes={got.stat().st_size}, sha256={actual_hash}',flush=True)
+                _log('[HDR diagnostic] expected vs injected: '+_rpu_first_difference(info['rpu'],injected_rpu), flush=True)
+                _log('[HDR diagnostic] injected vs mux: '+_rpu_first_difference(injected_rpu,got), flush=True)
                 _rpu_summary(root, info['rpu'], 'expected converted RPU')
                 _rpu_summary(root, injected_rpu, 'after injection RPU')
                 if injected_hash!=expected_hash:
@@ -356,5 +470,6 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
         if len(records)!=1 or int(records[0].get('dv_profile',-1))!=8 or int(records[0].get('dv_bl_signal_compatibility_id',-1))!=1 or int(records[0].get('el_present_flag',-1))!=0 or int(records[0].get('rpu_present_flag',-1))!=1:
             raise HDRPipelineError('P7 to P8.1 output signaling not verified; refusing publication: '+str(records))
     # Replace only staged file, never published destination or source.
+    check_cancel()
     os.replace(rebuilt,staged_mkv)
     return {'processed':True,'frames':source_count,'dolby_vision_verified':info['dolby_vision'],'hdr10plus_verified':info['hdr10plus'], 'timestamps_verified':True, 'source_timestamps_restored':timing_restored, 'max_staged_timestamp_delta_ms':round(max_delta*1000,3), 'first_staged_timestamp_mismatch_frame':first_changed, 'converted_p7_to_p81':bool(info.get('convert_p7')), 'rpu_tolerance_95j':info.get('rpu_tolerance_95j')}

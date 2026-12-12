@@ -1,5 +1,7 @@
 """Test 162: local NFO/artwork editor for other videos."""
 from __future__ import annotations
+import nfo_header
+from artwork_file_dialog import select_artwork_file
 from gui_i18n import _
 from postprocess_save_guard import can_autosave, report_save_failure
 
@@ -48,7 +50,7 @@ def _write_nfo(tree,path):
     tmp=path.with_name(path.name+'.mb162.tmp')
     try:
         ET.indent(tree,space='  ')
-        tree.write(tmp,encoding='utf-8',xml_declaration=True)
+        nfo_header.write(tree, tmp)
         os.replace(tmp,path)
     finally:
         if tmp.exists():tmp.unlink()
@@ -386,6 +388,7 @@ class OtherVideoPostprocess(QWidget):
         split.setStretchFactor(0,3);split.setStretchFactor(1,5);split.setStretchFactor(2,3)
         split.setSizes([340,510,260])
         self.pages.addWidget(edit);self.video_list.currentRowChanged.connect(self.switch_video)
+        self.video_list.itemDoubleClicked.connect(self.play_selected_video)
         self._art_edit=edit
         self._art_split=split
         self._art_center=center
@@ -476,9 +479,7 @@ class OtherVideoPostprocess(QWidget):
         """Replace the clicked artwork with a locally selected image."""
         if self.current is None:
             return
-        src, selected_filter = QFileDialog.getOpenFileName(
-            self, _('Select artwork'), '',
-            'Bilder (*.jpg *.jpeg *.png *.webp *.avif *.bmp)')
+        src, selected_filter = select_artwork_file(self, _('Select artwork'), 'Bilder (*.jpg *.jpeg *.png *.webp *.avif *.bmp)')
         if not src:
             return
         image = QImageReader(src).read()
@@ -534,6 +535,15 @@ class OtherVideoPostprocess(QWidget):
                         else:fanart(shots,dest,work,options,meta)
                 except Exception as exc:QMessageBox.warning(self,_('Artwork generation'),str(exc));break
         self.refresh_art()
+    def play_selected_video(self, item):
+        # Only act on the item actually loaded by the selection handler.
+        row = self.video_list.row(item)
+        if self.loading or not 0 <= row < len(self.videos):
+            return
+        if self.video_list.currentRow() != row or self.current != self.videos[row]:
+            return
+        self.play()
+
     def play(self):
         if not self.current:return
         try:

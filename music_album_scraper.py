@@ -1,11 +1,13 @@
 """Test 191: album and loose-track metadata/lyrics scraper; audio never recoded."""
 from __future__ import annotations
+import nfo_header
 import argparse
 import difflib
 import unicodedata
 import json
 import os
 from pathlib import Path
+from linked_media_walk import linked_dirs
 import re
 import subprocess
 import time
@@ -1442,7 +1444,7 @@ def preserve_local_album_assets(source, target):
                 for child in list(parent):
                     if child.tag.lower() in forbidden:
                         parent.remove(child)
-            tree.write(target / 'album.nfo', encoding='utf-8', xml_declaration=True)
+            nfo_header.write(tree, target / 'album.nfo')
             print('[NFO LOCAL] Sanitized album.nfo copied:', nfo, '->', target / 'album.nfo', flush=True)
         except (OSError, ET.ParseError) as exc:
             print('[WARN] Could not copy album.nfo:', nfo, exc, flush=True)
@@ -1513,7 +1515,7 @@ def process(source, opts, client, files=None):
     # A lone file in an artist directory is not proof of an album, even when
     # historical tags contain an album or release UUID. Preserve genuine
     # artist/album directories (two or more levels beneath the collection root).
-    depth = len(source.resolve().relative_to(Path(opts['source']).resolve()).parts)
+    depth = len(source.absolute().relative_to(Path(opts['source']).expanduser().absolute()).parts)
     if len(files) == 1 and depth == 1 and not markers:
         print('[INFO] Single-track artist folder; album identification not required:', source, flush=True)
         return process_single(source, files, opts, client)
@@ -1649,7 +1651,7 @@ def process(source, opts, client, files=None):
     root = Path(opts['source']).resolve()
     # Existing artist/album trees are valid targets for metadata enrichment.
     # This is a structural check, not a license to move or overwrite tracks.
-    already_organized = source.resolve() != root and len(source.resolve().relative_to(root).parts) >= 2
+    already_organized = source.resolve() != root and len(source.absolute().relative_to(Path(opts['source']).expanduser().absolute()).parts) >= 2
     existing_album_root = source.parent if is_disc_folder(source) else source
     if already_organized:
         print('[MUSIC ART] Existing organized album:', existing_album_root, flush=True)
@@ -1951,7 +1953,7 @@ def run(opts):
     # Single-track mode is deliberately independent of folder/album discovery.
     selected = opts.get('single_track')
     if selected:
-        track = Path(selected).expanduser().resolve()
+        track = Path(selected).expanduser().absolute()
         if not track.is_file() or track.suffix.lower() not in AUDIO:
             raise ValueError('Selected audio track does not exist or has unsupported format')
         opts = dict(opts)
@@ -1985,6 +1987,7 @@ def run(opts):
         print('[RESULT] Single track processed:', track, flush=True)
         return 0
     source = Path(opts['source']).expanduser().resolve()
+    opts = dict(opts, source=str(source))
     _MOVED_SOURCE_DIRS.clear()
     _MOVE_DEST_DIRS.clear()
     print('[SCRAPER SOURCE]', source, flush=True)
@@ -1996,12 +1999,13 @@ def run(opts):
     client = Client()
     count = errors = 0
     audio_extensions = {str(x).lower() for x in opts.get('audio_extensions', sorted(AUDIO))}
-    audio_folders = [p for p in [source, *sorted(source.rglob('*'))] if p.is_dir()
+    folders_on_disk = [source, *sorted(linked_dirs(source, unique=True))]
+    audio_folders = [p for p in folders_on_disk if p.is_dir()
                      and any(x.is_file() and x.suffix.lower() in audio_extensions for x in p.iterdir())]
     # Group multi-disc album subdirectories before considering individual folders.
     grouped = {}
     consumed = set()
-    for parent in [source, *sorted(p for p in source.rglob('*') if p.is_dir())]:
+    for parent in folders_on_disk:
         children = [c for c in parent.iterdir() if c.is_dir() and is_disc_folder(c)
                     and any(f.is_file() and f.suffix.lower() in audio_extensions for f in c.iterdir())]
         parent_tracks = [f for f in parent.iterdir() if f.is_file() and f.suffix.lower() in audio_extensions]

@@ -3,6 +3,7 @@
 Existing artwork and unmarked NFOs are protected; marked placeholders may be upgraded.
 """
 from __future__ import annotations
+import nfo_header
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
@@ -92,8 +93,7 @@ def _xml_if_missing(path, root, fields, placeholder=False):
     ET.indent(root_el, space='  ')
     body = ET.tostring(root_el, encoding='unicode', short_empty_elements=False)
     stamp = datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %z')
-    header = '<?xml version="1.0" encoding="UTF-8"?>\n'
-    header += f'<!-- Created on {stamp} by Media-Buddy V2 v{FILE_VERSION} -->\n'
+    header = nfo_header.header()
     if placeholder:
         header += PLACEHOLDER_MARKER + '\n'
     content = header + body + '\n'

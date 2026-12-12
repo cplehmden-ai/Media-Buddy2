@@ -18,8 +18,8 @@ class StandardEntryPage(QWidget):
         if len(folders) not in (1, 2):
             raise ValueError('Standard entry pages require one or two folders')
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(9, 9, 9, 9)
-        self.main_layout.setSpacing(7)
+        self.main_layout.setContentsMargins(4, 4, 4, 4)
+        self.main_layout.setSpacing(5)
         heading = QLabel(title)
         heading.setObjectName('wizardTitle')
         self.main_layout.addWidget(heading)
@@ -32,7 +32,6 @@ class StandardEntryPage(QWidget):
             browse = QPushButton(_('Browse …'))
             browse.clicked.connect(browse_callback)
             grid.addWidget(browse, index, 2)
-        grid.setColumnStretch(1, 1)
         grid.setRowMinimumHeight(len(folders), 36)
         self.main_layout.addWidget(group)
         action_panel = QWidget()

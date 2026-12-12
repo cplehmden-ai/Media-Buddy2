@@ -41,10 +41,10 @@ LOGO = ROOT / "assets" / "media_buddy_v2_header.png"
 
 # Vorläufige Menüstruktur. Die tatsächlichen Funktionen folgen in späteren Tests.
 SECTIONS = {
-    "Assistenten": ["Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung", "Globale Aufarbeitung"],
+    "Assistenten": ["Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung", "Foto-Aufarbeitung", "Globale Aufarbeitung"],
     "Bearbeitung": ["Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Musik kodieren"],
-    "Metadaten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik"],
-    "Nacharbeiten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Videos-Test"],
+    "Metadaten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten"],
+    "Nacharbeiten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Fotos", "Videos-Test"],
     "Hilfsmittel": ["Werkzeuge"],
     "Einstellungen": ["Allgemein", "Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools"],
 }
@@ -417,8 +417,14 @@ class MainWindow(QMainWindow):
         is_global_settings = self._active_section == "Einstellungen" and page in (
             "Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools")
         is_wizard = (self._active_section == "Assistenten" and page in ("Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung")) or (self._active_section == "Bearbeitung" and page in ("Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Musik kodieren"))
-        self.heading.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik")))
-        self.description.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik")))
+        self.heading.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten")))
+        self.description.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten")))
+        if self._active_section == "Metadaten" and page == "Metadaten vorbereiten":
+            key = "Metadaten/Metadaten vorbereiten"
+            if key not in self.wizard_pages:
+                from metadata_prepare_page import MetadataPreparePage
+                self.wizard_pages[key] = MetadataPreparePage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
         if self._active_section == "Metadaten" and page == "Musik":
             key = "Metadaten/Musik"
             if key not in self.wizard_pages:
@@ -461,6 +467,12 @@ class MainWindow(QMainWindow):
             if key not in self.wizard_pages:
                 self.wizard_pages[key] = SeriesPostprocess()
             self.wizard_slot.addWidget(self.wizard_pages[key])
+        if self._active_section == "Nacharbeiten" and page == "Fotos":
+            from photo_postprocess import PhotoPostprocess
+            key = "Nacharbeiten/Fotos"
+            if key not in self.wizard_pages:
+                self.wizard_pages[key] = PhotoPostprocess()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
         if self._active_section == "Nacharbeiten" and page == "Videos-Test":
             key = "Nacharbeiten/Videos-Test"
             if key not in self.wizard_pages:
@@ -471,6 +483,21 @@ class MainWindow(QMainWindow):
             if key not in self.wizard_pages:
                 self.wizard_pages[key] = MusicRecodePage()
             self.wizard_slot.addWidget(self.wizard_pages[key])
+        if self._active_section == "Assistenten" and page == "Globale Aufarbeitung":
+            from global_wizard import GlobalWizard
+            key = "Assistenten/Globale Aufarbeitung"
+            if key not in self.wizard_pages:
+                self.wizard_pages[key] = GlobalWizard(self)
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+            self.heading.hide(); self.description.hide()
+        if self._active_section == "Assistenten" and page == "Foto-Aufarbeitung":
+            from photo_entry_page import PhotoEntryPage
+            key = "Assistenten/Foto-Aufarbeitung"
+            if key not in self.wizard_pages:
+                self.wizard_pages[key] = PhotoEntryPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+            self.heading.hide()
+            self.description.hide()
         if self._active_section == "Assistenten" and page == "Audio-Aufarbeitung":
             key = "Assistenten/Audio-Aufarbeitung"
             if key not in self.wizard_pages:
@@ -501,7 +528,7 @@ class MainWindow(QMainWindow):
             widget = self.wizard_slot.itemAt(index).widget()
             if widget is not None:
                 widget.show()
-        if self._active_section == "Nacharbeiten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Videos-Test", "Musik"):
+        if self._active_section == "Nacharbeiten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Videos-Test", "Musik", "Fotos"):
             self.heading.setVisible(False)
             self.description.setVisible(False)
         self.heading.setText(f"{navigation_label(self._active_section)}: {navigation_label(page)}")
@@ -523,9 +550,9 @@ class MainWindow(QMainWindow):
 
     def set_work_status(self, kind, value=None, index=0, total=0):
         """Receives only GUI-thread worker signals; never estimates a batch ETA."""
-        if kind == "file":
+        if kind in ("file", "photo"):
             self._file_started = time.monotonic()
-            self._last_progress = {}
+            self._last_progress = {"photo": kind == "photo"}
             self._status_text = _('File {index}/{total}: {filename}').format(index=index, total=total, filename=value)
         elif kind == "progress" and isinstance(value, dict):
             self._last_progress = value
@@ -554,10 +581,17 @@ class MainWindow(QMainWindow):
     def _refresh_status(self):
         self._status_clock.setText(datetime.now().strftime("%H:%M:%S"))
         message = self._status_text
+        global_run = getattr(self, "_global_run", None)
+        prefix = ""
+        if global_run is not None:
+            prefix = f"{_('Global assistant')} {min(global_run.done+1,global_run.total)}/{global_run.total} | "
         if self._file_started is not None:
             elapsed = time.monotonic() - self._file_started
             data = self._last_progress
-            remaining = data.get("remaining_seconds")
+            if data.get("phase") == "hdr":
+                message += "  |  " + _(data["hdr_stage"])
+                elapsed = data["hdr_elapsed"]
+            remaining = data.get("hdr_remaining") if data.get("phase") == "hdr" else data.get("remaining_seconds")
             # Gesamt ist die geschätzte Verarbeitungszeit dieser Datei,
             # nicht die Mediendauer und niemals die Batchdauer.
             estimated_total = elapsed + float(remaining) if remaining is not None else None
@@ -566,11 +600,13 @@ class MainWindow(QMainWindow):
             fps = data.get("fps")
             fps_text = f"{fps} FPS" if fps not in (None, "", "N/A") else "-- FPS"
             message += (f"  |  {percent_text}  |  {_('Elapsed:')} {self._time_text(elapsed)}"
-                        f"  |  {_('Total:')} {self._time_text(estimated_total)}  |  {fps_text}")
+                        f"  |  {_('Total:')} {self._time_text(estimated_total)}")
+            if not data.get("photo"): message += f"  |  {fps_text}"
         # Qt elides long text; clock remains visible even at V1 window size.
         metrics = self._status_left.fontMetrics()
-        self._status_left.setText(metrics.elidedText(
-            message, Qt.TextElideMode.ElideLeft, max(40, self._status_left.width() - 8)))
+        width = max(40, self._status_left.width() - 8)
+        self._status_left.setText(prefix + metrics.elidedText(
+            message, Qt.TextElideMode.ElideLeft, max(0, width - metrics.horizontalAdvance(prefix))))
 
     def _delete_originals_info(self):
         from original_cleanup import load, cleanup
@@ -674,6 +710,9 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
     def closeEvent(self, event):
+        photo_editor = self.wizard_pages.get("Nacharbeiten/Fotos")
+        if photo_editor is not None and not photo_editor.save_current():
+            event.ignore(); return
         if any(getattr(page, '_running', False) for page in self.wizard_pages.values()):
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.warning(self, _('Processing in progress'),

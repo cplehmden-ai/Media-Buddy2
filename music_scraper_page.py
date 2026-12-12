@@ -71,7 +71,8 @@ class MusicScraperPage(QWidget):
         self.settings=QSettings('BuddyTools','Media-Buddy-V2')
         self.worker=None
         outer=QVBoxLayout(self)
-        outer.setContentsMargins(12,12,12,12)
+        outer.setContentsMargins(0,0,0,0)
+        outer.setSpacing(0)
         self.views=QStackedWidget(self)
         outer.addWidget(self.views,1)
         self.source=QLineEdit(str(self.settings.value('music_scraper/source','')))

@@ -268,8 +268,7 @@ msgid "Balanced"
 msgstr "Ausgewogen"
 
 #: metadata_page.py:144 metadata_page.py:150 metadata_page.py:156 movie_postprocess.py:18
-#: movie_postprocess.py:19 musicvideo_postprocess.py:38 series_postprocess.py:55
-#: wizard_page.py:312
+#: movie_postprocess.py:19 musicvideo_postprocess.py:38 series_postprocess.py:55 wizard_page.py:312
 msgid "Banner"
 msgstr "Banner"
 
@@ -293,8 +292,8 @@ msgstr "Geboren"
 msgid "Both file extension lists must contain entries."
 msgstr "Beide Dateityplisten müssen Einträge enthalten."
 
-#: global_settings_page.py:255 metadata_page.py:114 other_video_page.py:43
-#: postprocess_entry.py:17 wizard_page.py:170
+#: global_settings_page.py:255 metadata_page.py:114 other_video_page.py:43 postprocess_entry.py:17
+#: wizard_page.py:170
 msgid "Browse …"
 msgstr "Durchsuchen …"
 
@@ -880,12 +879,10 @@ msgid "Finished with error (RC={code})"
 msgstr "mit Fehler beendet (RC={code})"
 
 #: global_settings_page.py:296
-msgid ""
-"First matching rule wins. * wildcards are supported; separate multiple patterns with "
-"semicolons."
+msgid "First matching rule wins. * wildcards are supported; separate multiple patterns with semicolons."
 msgstr ""
-"Erste passende Regel gewinnt. Suchmuster mit * sind erlaubt; mehrere Muster durch "
-"Semikolon trennen."
+"Erste passende Regel gewinnt. Suchmuster mit * sind erlaubt; mehrere Muster durch Semikolon "
+"trennen."
 
 #: other_video_page.py:40
 msgid "Folder containing finished videos"
@@ -915,8 +912,7 @@ msgstr "Vordergrund 2:"
 msgid "Founded"
 msgstr "Gegründet"
 
-#: other_video_postprocess.py:101 other_video_postprocess.py:117
-#: other_video_postprocess.py:121
+#: other_video_postprocess.py:101 other_video_postprocess.py:117 other_video_postprocess.py:121
 #, python-brace-format
 msgid "Frame #{number:02d}"
 msgstr "Bild #{number:02d}"
@@ -1006,8 +1002,8 @@ msgstr "Horizontal"
 msgid "Identify music video"
 msgstr "Musikvideo identifizieren"
 
-#: Media_Buddy.py:272 Media_Buddy.py:275 Media_Buddy.py:385 Media_Buddy.py:506
-#: metadata_page.py:203 metadata_runtime_ui.py:131 other_video_page.py:130
+#: Media_Buddy.py:272 Media_Buddy.py:275 Media_Buddy.py:385 Media_Buddy.py:506 metadata_page.py:203
+#: metadata_runtime_ui.py:131 other_video_page.py:130
 msgid "Idle"
 msgstr "Warte"
 
@@ -1047,9 +1043,7 @@ msgstr "Ungültiges Datum, bisheriger Wert bleibt erhalten: {exc}"
 #: wizard_page.py:494
 #, python-brace-format
 msgid "Invalid language code on row {row}: {code!r}. Use three-letter ISO language codes."
-msgstr ""
-"Ungültiger Sprachcode in Zeile {row}: {code!r}. Bitte dreibuchstabige ISO-Sprachcodes "
-"verwenden."
+msgstr "Ungültiger Sprachcode in Zeile {row}: {code!r}. Bitte dreibuchstabige ISO-Sprachcodes verwenden."
 
 #: global_settings_page.py:409
 msgid "Invalid or duplicate protected audio formats. Allowed: "
@@ -1146,19 +1140,19 @@ msgstr "Medienordner"
 
 #: Media_Buddy.py:583
 msgid ""
-"Media-Buddy V2 organizes, converts and prepares movies, TV series, music videos and "
-"other videos for media libraries such as Kodi."
+"Media-Buddy V2 organizes, converts and prepares movies, TV series, music videos and other videos "
+"for media libraries such as Kodi."
 msgstr ""
-"Media-Buddy V2 organisiert, konvertiert und bereitet Spielfilme, Serien, Musikvideos "
-"und sonstige Videos für Medienbibliotheken wie Kodi auf."
+"Media-Buddy V2 organisiert, konvertiert und bereitet Spielfilme, Serien, Musikvideos und sonstige"
+" Videos für Medienbibliotheken wie Kodi auf."
 
 #: Media_Buddy.py:639
 msgid ""
-"Media-Buddy cannot be closed during processing. Please request cancellation after the "
-"current file first."
+"Media-Buddy cannot be closed during processing. Please request cancellation after the current "
+"file first."
 msgstr ""
-"Während der Verarbeitung kann Media-Buddy nicht beendet werden. Bitte zuerst den "
-"Abbruch nach der laufenden Datei anfordern."
+"Während der Verarbeitung kann Media-Buddy nicht beendet werden. Bitte zuerst den Abbruch nach der"
+" laufenden Datei anfordern."
 
 #: gui_i18n.py:55 movie_postprocess.py:206
 msgid "Metadata"
@@ -1545,8 +1539,8 @@ msgstr "Bitte keine oder 2 bis 6 Collagenbilder auswählen."
 msgid "Post-process"
 msgstr "Nacharbeiten"
 
-#: Media_Buddy.py:315 Media_Buddy.py:326 Media_Buddy.py:338 wizard_page.py:791
-#: wizard_page.py:798 wizard_page.py:806
+#: Media_Buddy.py:315 Media_Buddy.py:326 Media_Buddy.py:338 wizard_page.py:791 wizard_page.py:798
+#: wizard_page.py:806
 msgid "Post-processing"
 msgstr "Nachbearbeitung"
 
@@ -2368,12 +2362,10 @@ msgid "The new GUI language takes effect after restarting. Restart now?"
 msgstr "Die neue GUI-Sprache wird nach einem Neustart wirksam. Jetzt neu starten?"
 
 #: Media_Buddy.py:473
-msgid ""
-"The originals from the last run can be deleted after confirmation via File → Delete "
-"originals."
+msgid "The originals from the last run can be deleted after confirmation via File → Delete originals."
 msgstr ""
-"Die Originale des letzten Verarbeitungslaufs können über Datei → Originale löschen nach"
-" Sicherheitsabfrage entfernt werden."
+"Die Originale des letzten Verarbeitungslaufs können über Datei → Originale löschen nach "
+"Sicherheitsabfrage entfernt werden."
 
 #: global_settings_page.py:313
 msgid "The scraper prefers available local certifications; mapping is a fallback."
@@ -2398,9 +2390,7 @@ msgstr "Diese Episode ist eine Stub-/Disc-Platzhalterdatei und enthält kein abs
 
 #: Media_Buddy.py:605
 msgid "This product uses the TMDB API but is not endorsed or certified by TMDB."
-msgstr ""
-"Dieses Produkt verwendet die TMDB-API, wird aber von TMDB weder unterstützt noch "
-"zertifiziert."
+msgstr "Dieses Produkt verwendet die TMDB-API, wird aber von TMDB weder unterstützt noch zertifiziert."
 
 #: global_settings_page.py:61
 msgid "This section will follow after video processing is complete."
@@ -2551,8 +2541,7 @@ msgstr "Video-Fehler:"
 msgid "Video file extensions (one per line)"
 msgstr "Video-Dateiendungen (je Zeile eine)"
 
-#: other_video_page.py:37 other_video_page.py:41 other_video_postprocess.py:219
-#: video_test_page.py:90
+#: other_video_page.py:37 other_video_page.py:41 other_video_postprocess.py:219 video_test_page.py:90
 msgid "Video folder"
 msgstr "Videoordner"
 
@@ -2701,13 +2690,12 @@ msgstr "{count}/16 Standbilder erzeugt – bitte eines auswählen."
 msgid ""
 "{date_warning}\n"
 "\n"
-"The existing date in the NFO is preserved. Other changes were saved and editing can "
-"continue."
+"The existing date in the NFO is preserved. Other changes were saved and editing can continue."
 msgstr ""
 "{date_warning}\n"
 "\n"
-"Das bisherige Datum in der NFO bleibt erhalten. Andere Änderungen wurden gespeichert; "
-"die Bearbeitung kann weitergehen."
+"Das bisherige Datum in der NFO bleibt erhalten. Andere Änderungen wurden gespeichert; die "
+"Bearbeitung kann weitergehen."
 
 #: series_postprocess.py:655
 #, python-brace-format
@@ -2952,11 +2940,9 @@ msgid "Embed album covers in audio files when supported"
 msgstr "Albumcover nach Möglichkeit in Audiodateien einbetten"
 
 msgid ""
-"Artwork download and folder organization will be enabled when the corresponding "
-"processors are implemented."
-msgstr ""
-"Grafikdownload und Ordnerorganisation werden aktiviert, sobald die Verarbeitung "
-"implementiert ist."
+"Artwork download and folder organization will be enabled when the corresponding processors are "
+"implemented."
+msgstr "Grafikdownload und Ordnerorganisation werden aktiviert, sobald die Verarbeitung implementiert ist."
 
 msgid "Automatic (recognize bonus discs)"
 msgstr "Automatisch (Bonus-CDs erkennen)"
@@ -2979,12 +2965,10 @@ msgstr "Audio-Dateiendungen dürfen nicht doppelt vorkommen."
 msgid "Invalid music naming pattern: "
 msgstr "Ungültiges Musik-Namensschema: "
 
-msgid ""
-"Process music metadata and lyrics in the selected folder. Original files are never "
-"deleted."
+msgid "Process music metadata and lyrics in the selected folder. Original files are never deleted."
 msgstr ""
-"Musikmetadaten und Songtexte im gewählten Ordner verarbeiten. Originaldateien werden "
-"niemals gelöscht."
+"Musikmetadaten und Songtexte im gewählten Ordner verarbeiten. Originaldateien werden niemals "
+"gelöscht."
 
 msgid "MusicBrainz metadata and tagging"
 msgstr "MusicBrainz-Metadaten und Tagging"
@@ -3188,12 +3172,10 @@ msgstr "Nachbearbeitung: Musik"
 msgid "Rebuild tags"
 msgstr "Tags neu aufbauen"
 
-msgid ""
-"Remove all existing tags and write only the displayed metadata and artwork? This cannot"
-" be undone."
+msgid "Remove all existing tags and write only the displayed metadata and artwork? This cannot be undone."
 msgstr ""
-"Alle vorhandenen Tags entfernen und nur die angezeigten Metadaten und Grafiken neu "
-"schreiben? Dies kann nicht rückgängig gemacht werden."
+"Alle vorhandenen Tags entfernen und nur die angezeigten Metadaten und Grafiken neu schreiben? "
+"Dies kann nicht rückgängig gemacht werden."
 
 msgid "Runtime"
 msgstr "Laufzeit"
@@ -3259,9 +3241,7 @@ msgid "MyMemory contact email (optional)"
 msgstr "MyMemory-Kontakt-E-Mail (optional)"
 
 msgid "Leave empty for anonymous MyMemory requests. The email is sent only to MyMemory."
-msgstr ""
-"Leer lassen für anonyme MyMemory-Anfragen. Die E-Mail-Adresse wird nur an MyMemory "
-"übermittelt."
+msgstr "Leer lassen für anonyme MyMemory-Anfragen. Die E-Mail-Adresse wird nur an MyMemory übermittelt."
 
 msgid "Rescrape track"
 msgstr "Track neu scrapen"
@@ -3305,6 +3285,505 @@ msgstr "Album-Interpreten"
 msgid "Biography / Description"
 msgstr "Biografie / Beschreibung"
 
-
 msgid "Open albums"
 msgstr "Alben öffnen"
+
+msgid "HDR: Extracting HEVC stream"
+msgstr "HDR: HEVC-Stream extrahieren"
+
+msgid "HDR: Scanning video packets"
+msgstr "HDR: Videopakete analysieren"
+
+msgid "HDR: Verifying metadata"
+msgstr "HDR: Metadaten überprüfen"
+
+msgid "HDR: Muxing video"
+msgstr "HDR: Video muxen"
+
+msgid "HDR: Extracting and converting Dolby Vision RPU"
+msgstr "HDR: Dolby-Vision-RPU extrahieren und konvertieren"
+
+msgid "HDR: Extracting Dolby Vision RPU"
+msgstr "HDR: Dolby-Vision-RPU extrahieren"
+
+msgid "HDR: Injecting Dolby Vision RPU"
+msgstr "HDR: Dolby-Vision-RPU injizieren"
+
+msgid "HDR: Extracting HDR10+ metadata"
+msgstr "HDR: HDR10+-Metadaten extrahieren"
+
+msgid "HDR: Injecting HDR10+ metadata"
+msgstr "HDR: HDR10+-Metadaten injizieren"
+
+msgid "HDR: Decoding video frames"
+msgstr "HDR: Videoframes dekodieren"
+
+msgid "Photo processing"
+msgstr "Foto-Aufarbeitung"
+
+msgid "Photo processing – integration test"
+msgstr "Foto-Aufarbeitung – Integrationstest"
+
+msgid "Check photo dependencies"
+msgstr "Foto-Abhängigkeiten prüfen"
+
+msgid "Available"
+msgstr "Verfügbar"
+
+msgid "Missing"
+msgstr "Fehlt"
+
+msgid "Photo processing engine imported successfully"
+msgstr "Foto-Verarbeitungsmodule erfolgreich geladen"
+
+msgid "Photo processing engine import failed"
+msgstr "Foto-Verarbeitungsmodule konnten nicht geladen werden"
+
+msgid "Batch processing is not enabled in this test."
+msgstr "Stapelverarbeitung ist in diesem Test noch nicht aktiviert."
+
+msgid "Root folder"
+msgstr "Stammordner"
+
+msgid "Analyze photos"
+msgstr "Fotos analysieren"
+
+msgid "Read-only analysis. No files are modified."
+msgstr "Nur Analyse. Es werden keine Dateien verändert."
+
+msgid "Select a valid folder."
+msgstr "Bitte einen gültigen Ordner auswählen."
+
+msgid "Analyzing photos …"
+msgstr "Fotos werden analysiert …"
+
+#, python-brace-format
+msgid ""
+"Photos: {photos} | RAW/JPEG pairs: {pairs} | RAW photos: {raw} | Files: {files} | Excluded "
+"folders: {excluded} | Warnings: {warnings}"
+msgstr ""
+"Fotos: {photos} | RAW/JPEG-Paare: {pairs} | RAW-Fotos: {raw} | Dateien: {files} | Ausgeschlossene"
+" Ordner: {excluded} | Warnungen: {warnings}"
+
+msgid "Excluded folder"
+msgstr "Ausgeschlossener Ordner"
+
+msgid "Warning"
+msgstr "Warnung"
+
+msgid "Master image – full resolution, JXL, 16 bit"
+msgstr "Masterbild – volle Auflösung, JXL, 16 Bit"
+
+msgid "Output sizes and formats"
+msgstr "Ausgabegrößen und Formate"
+
+#, python-brace-format
+msgid "Cannot save settings: {error}"
+msgstr "Einstellungen konnten nicht gespeichert werden: {error}"
+
+msgid "JXL distance"
+msgstr "JXL-Distance"
+
+msgid "Automatic orientation"
+msgstr "Automatische Orientierung"
+
+msgid "Technical processing only"
+msgstr "Nur technische Aufarbeitung"
+
+msgid "Sepia"
+msgstr "Sepia"
+
+msgid "Select at least one output variant and format."
+msgstr "Mindestens eine Ausgabevariante und ein Ausgabeformat auswählen."
+
+msgid "Upscale smaller images"
+msgstr "Kleinere Bilder hochskalieren"
+
+msgid "Normal photos (positives)"
+msgstr "Normale Fotos (Positive)"
+
+msgid "Maximum width"
+msgstr "Maximale Breite"
+
+msgid "Both dimensions must be positive, or both zero to disable the output."
+msgstr "Beide Abmessungen müssen positiv sein oder beide 0 zum Deaktivieren."
+
+msgid "Lens correction"
+msgstr "Objektivkorrektur"
+
+msgid "Color negatives"
+msgstr "Farbnegative"
+
+msgid "Black and white negatives"
+msgstr "Schwarzweiß-Negative"
+
+msgid "Automatic image optimization"
+msgstr "Automatische Bildoptimierung"
+
+msgid "Output variants"
+msgstr "Ausgabevarianten"
+
+msgid "Automatic dust removal"
+msgstr "Automatisches Ausflecken"
+
+msgid "Frame detection and cropping"
+msgstr "Randerkennung und Beschnitt"
+
+msgid "Maximum height"
+msgstr "Maximale Höhe"
+
+msgid "Image processing"
+msgstr "Bildaufarbeitung"
+
+msgid "Black and white"
+msgstr "Schwarzweiß"
+
+msgid "Color"
+msgstr "Farbe"
+
+#, python-brace-format
+msgid "JPEG size {number}"
+msgstr "JPEG-Größe {number}"
+
+msgid "Processing type"
+msgstr "Aufarbeitungsart"
+
+msgid "No action"
+msgstr "Keine Aktion"
+
+msgid "Slides"
+msgstr "Dias"
+
+msgid "Image processing and output variants"
+msgstr "Bildaufarbeitung und Ausgabevarianten"
+
+msgid "Process photos"
+msgstr "Fotos bearbeiten"
+
+msgid "Original files remain unchanged."
+msgstr "Originaldateien bleiben unverändert."
+
+msgid "Folder progress"
+msgstr "Ordnerfortschritt"
+
+msgid "Cancel processing?"
+msgstr "Verarbeitung abbrechen?"
+
+#, python-brace-format
+msgid "Processed: {ok} | Errors: {bad}"
+msgstr "Verarbeitet: {ok} | Fehler: {bad}"
+
+msgid "Remove sensor dust"
+msgstr "Sensorstaub entfernen"
+
+msgid "Exposure"
+msgstr "Belichtung"
+
+msgid "Saturation"
+msgstr "Farbsättigung"
+
+msgid "Gradation"
+msgstr "Gradation"
+
+msgid "Color temperature"
+msgstr "Farbtemperatur"
+
+msgid "Optimization strength"
+msgstr "Optimierungsstärke"
+
+msgid "Tint"
+msgstr "Tint"
+
+msgid "Reset image adjustments"
+msgstr "Bildregler zurücksetzen"
+
+msgid "Adjust reference photo"
+msgstr "Referenzfoto einstellen"
+
+msgid "Show automatic result"
+msgstr "Automatisches Ergebnis anzeigen"
+
+msgid "Developing reference photo …"
+msgstr "Referenzfoto wird aufgearbeitet …"
+
+msgid "No reference photos found."
+msgstr "Keine Referenzfotos gefunden."
+
+msgid "Waiting for current operation …"
+msgstr "Warte auf den laufenden Vorgang …"
+
+msgid "Apply"
+msgstr "Übernehmen"
+
+msgid "With manual adjustments"
+msgstr "Mit manuellen Korrekturen"
+
+msgid "Without manual adjustments"
+msgstr "Ohne manuelle Korrekturen"
+
+#, python-brace-format
+msgid "Processed: {ok} | Skipped: {skipped} | Errors: {bad}"
+msgstr "Verarbeitet: {ok} | Übersprungen: {skipped} | Fehler: {bad}"
+
+msgid "Photo output filenames"
+msgstr "Dateinamensgebung für Fotos"
+
+msgid "Naming mode"
+msgstr "Benennungsart"
+
+msgid "Keep original filenames"
+msgstr "Originaldateinamen beibehalten"
+
+msgid "Use folder structure"
+msgstr "Aus Ordnerstruktur ableiten"
+
+msgid "Custom pattern"
+msgstr "Benutzerdefiniertes Schema"
+
+msgid "Folder separator"
+msgstr "Trennzeichen der Ordnernamen"
+
+msgid "Number of digits"
+msgstr "Stellenanzahl"
+
+msgid "Starting number"
+msgstr "Startnummer"
+
+msgid "Numbering scope"
+msgstr "Nummerierung"
+
+msgid "Per folder"
+msgstr "Je Ordner"
+
+msgid "Entire collection"
+msgstr "Gesamter Bestand"
+
+msgid "Create TXT mapping"
+msgstr "TXT-Zuordnungsliste erstellen"
+
+msgid "Filename preview"
+msgstr "Namensvorschau"
+
+#, python-brace-format
+msgid ""
+"Variables: {original} original name; {root} root folder; {folder} parent folder; {subfolders} "
+"relative folders; {number} sequence; {year}, {month}, {day}, {date}, {camera} EXIF metadata. "
+"Missing metadata: unknown."
+msgstr ""
+"Variablen: {original} Originalname; {root} Stammordner; {folder} übergeordneter Ordner; "
+"{subfolders} relative Unterordner; {number} laufende Nummer; {year}, {month}, {day}, {date}, "
+"{camera} EXIF-Metadaten. Fehlende Metadaten: unknown."
+
+msgid "Photo original archive"
+msgstr "Archivierung der Originalfotos"
+
+msgid "Move original photos"
+msgstr "Originalfotos verschieben"
+
+msgid "RAW archive folder"
+msgstr "Archivordner für RAW-Dateien"
+
+msgid "Other original archive folder"
+msgstr "Archivordner für sonstige Originale"
+
+msgid "Photos"
+msgstr "Fotos"
+
+msgid "Post-processing: Photos"
+msgstr "Nachbearbeitung: Fotos"
+
+msgid "Photo folder"
+msgstr "Fotoordner"
+
+msgid "Select photo folder"
+msgstr "Fotoordner auswählen"
+
+msgid "No master images found."
+msgstr "Keine Masterbilder gefunden."
+
+msgid "Loading image …"
+msgstr "Bild wird geladen …"
+
+msgid "Image could not be loaded:"
+msgstr "Bild konnte nicht geladen werden:"
+
+msgid "bit per channel"
+msgstr "Bit pro Kanal"
+
+msgid "Previous"
+msgstr "Vorheriges"
+
+msgid "Next"
+msgstr "Nächstes"
+
+msgid "Fit image"
+msgstr "Einpassen"
+
+msgid "Full screen"
+msgstr "Vollbild"
+
+msgid "Image corrections"
+msgstr "Bildkorrekturen"
+
+msgid "Undo"
+msgstr "Rückgängig"
+
+msgid "Pending photo saves:"
+msgstr "Ausstehende Fotospeicherungen:"
+
+msgid "Saving photo changes. Please wait …"
+msgstr "Fotoänderungen werden gespeichert. Bitte warten …"
+
+msgid "Finishing photo post-processing"
+msgstr "Foto-Nachbearbeitung abschließen"
+
+msgid "Global assistant"
+msgstr "Globaler Assistent"
+
+msgid "End action"
+msgstr "Endaktion"
+
+msgid "Assistant could not start"
+msgstr "Assistent konnte nicht gestartet werden"
+
+msgid "Global processing cancelled"
+msgstr "Globale Aufarbeitung abgebrochen"
+
+msgid "Global processing completed"
+msgstr "Globale Aufarbeitung abgeschlossen"
+
+#, python-brace-format
+msgid "Assistants: {done}/{total} | Errors: {errors}"
+msgstr "Assistenten: {done}/{total} | Fehler: {errors}"
+
+msgid "Manual retouch"
+msgstr "Manuelle Retusche"
+
+msgid "Brush size"
+msgstr "Pinselgröße"
+
+msgid "Hold R and mark defects with the mouse."
+msgstr "R gedrückt halten und Schadstellen mit der Maus markieren."
+
+msgid "Undo retouch stroke"
+msgstr "Letzten Retuschierstrich rückgängig"
+
+msgid "Reset retouch"
+msgstr "Retusche zurücksetzen"
+
+msgid "Geometric corrections"
+msgstr "Geometrische Bildkorrekturen"
+
+msgid "Rotate 90°"
+msgstr "90° drehen"
+
+msgid "Flip H"
+msgstr "Horizontal"
+
+msgid "Flip V"
+msgstr "Vertikal"
+
+msgid "C + mouse: select crop. Enter: apply. Esc: cancel."
+msgstr "C + Maus: Ausschnitt markieren. Enter: übernehmen. Esc: verwerfen."
+
+msgid "C + mouse: select crop. Drag corners. Enter: apply. Esc: cancel."
+msgstr "C + Maus: Ausschnitt wählen. Ecken verschieben. Enter: übernehmen. Esc: abbrechen."
+
+msgid "Redevelop from original"
+msgstr "Vom Original neu aufarbeiten"
+
+msgid "Redevelop before other manual corrections."
+msgstr "Neuaufarbeitung vor anderen manuellen Korrekturen durchführen."
+
+msgid "Select original photo"
+msgstr "Originalfoto auswählen"
+
+msgid "Normal photo"
+msgstr "Normales Foto"
+
+msgid "Black and white negative"
+msgstr "SW-Negativ"
+
+msgid "Color negative"
+msgstr "Farbnegativ"
+
+msgid "Slide"
+msgstr "Dia"
+
+msgid "Original processing type"
+msgstr "Aufarbeitungsart des Originals"
+
+msgid "No processing metadata. Other settings are taken from the photo assistant."
+msgstr ""
+"Keine Aufarbeitungsmetadaten vorhanden. Die übrigen Einstellungen werden vom Foto-Assistenten "
+"übernommen."
+
+msgid "Replace the developed master with a new development from the original?"
+msgstr "Das entwickelte Masterbild durch eine Neuaufarbeitung vom Original ersetzen?"
+
+
+msgid "Prepare metadata"
+msgstr "Metadaten vorbereiten"
+
+msgid "Target folder"
+msgstr "Zielordner"
+
+msgid "General metadata"
+msgstr "Allgemeine Metadaten"
+
+msgid "Movie"
+msgstr "Spielfilm"
+
+msgid "Media type"
+msgstr "Medientyp"
+
+msgid "Release date (optional)"
+msgstr "Veröffentlichungsdatum (optional)"
+
+msgid "ID type"
+msgstr "ID-Typ"
+
+msgid "ID value"
+msgstr "ID-Wert"
+
+msgid "Create stub files"
+msgstr "STUB-Dateien erzeugen"
+
+msgid "Seasons and episodes"
+msgstr "Staffeln und Episoden"
+
+msgid "From"
+msgstr "Von"
+
+msgid "To"
+msgstr "Bis"
+
+msgid "Select a target folder"
+msgstr "Zielordner auswählen"
+
+msgid "Created: {created} | Skipped: {skipped} | Errors: {errors}"
+msgstr "Erzeugt: {created} | Übersprungen: {skipped} | Fehler: {errors}"
+
+msgid "Target folder does not exist"
+msgstr "Zielordner existiert nicht"
+
+msgid "Title and both ID fields are required"
+msgstr "Titel und beide ID-Felder sind erforderlich"
+
+msgid "Enter a four-digit year"
+msgstr "Vierstelliges Jahr eingeben"
+
+msgid "Year and release date do not match"
+msgstr "Jahr und Veröffentlichungsdatum stimmen nicht überein"
+
+msgid "Empty file name"
+msgstr "Leerer Dateiname"
+
+msgid "Invalid season or episode range"
+msgstr "Ungültiger Staffel- oder Episodenbereich"
+
+msgid "Maximum 10000 episodes per run"
+msgstr "Maximal 10000 Episoden pro Durchlauf"
+
+msgid "Unknown media type"
+msgstr "Unbekannter Medientyp"

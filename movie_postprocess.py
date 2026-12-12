@@ -1,5 +1,6 @@
 """Test 154a: correct artwork-to-preview mapping."""
 from __future__ import annotations
+import nfo_header
 from gui_i18n import _
 from postprocess_save_guard import can_autosave, report_save_failure
 
@@ -217,6 +218,7 @@ class MoviePostprocess(QWidget):
         rl.addLayout(content,1)
         split.addWidget(right);split.setSizes([250,750])
         self.pages.addWidget(edit);self.list.currentRowChanged.connect(self.switch_movie)
+        self.list.itemDoubleClicked.connect(self.play_selected_movie)
     def _metadata(self):
         """Compact asymmetrical two-column form; plot uses remaining editor height."""
         page=QWidget()
@@ -403,7 +405,7 @@ class MoviePostprocess(QWidget):
             path=self.current[1]
             if not can_autosave(self, path, self.report):return True
             temp=path.with_suffix('.nfo.tmp')
-            self.tree.write(temp,encoding='utf-8',xml_declaration=True)
+            self.nfo_header.write(tree, temp)
             os.replace(temp,path);return True
         except (OSError,ValueError) as exc:
             report_save_failure(self, self.current[1], exc, _('Could not save movie NFO'), self.report);return True
@@ -482,6 +484,15 @@ class MoviePostprocess(QWidget):
         self.worker=TagWorker(video,executable,self);self.worker.done.connect(self.tag_done)
         self.tag.setEnabled(False);self.worker.start();self.report(_('Retagging …'))
     def tag_done(self,message):self.tag.setEnabled(True);self.report(message)
+    def play_selected_movie(self, item):
+        # Only act on the item actually loaded by the selection handler.
+        row = self.list.row(item)
+        if self.loading or not 0 <= row < len(self.movies):
+            return
+        if self.list.currentRow() != row or self.current != self.movies[row]:
+            return
+        self.play()
+
     def play(self):
         video=self._diagnose_video_action('Play')
         if video is None:return

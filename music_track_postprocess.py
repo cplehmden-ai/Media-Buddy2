@@ -1,10 +1,12 @@
 """Test 198: music track editor. No track NFO files are created."""
 from __future__ import annotations
+from artwork_file_dialog import select_artwork_file
 import io
 import os
 import subprocess
 import tempfile
 from pathlib import Path
+from linked_media_walk import linked_files
 from mutagen import File
 from mutagen.id3 import ID3, APIC, TPE1, TPE2, TIT2, TALB, TDRC, TRCK, TPOS, TCON, TPUB, COMM
 from mutagen.flac import Picture
@@ -284,7 +286,7 @@ class MusicTrackPostprocess(QWidget):
         if not folder.is_dir():QMessageBox.warning(self,_('Music'),_('The selected folder does not exist.'));return
         QSettings('BuddyTools','Media-Buddy-V2').setValue('postprocess/music_folder',str(folder))
         self.folder_edit.setText(str(folder))
-        self.tracks=sorted((p for p in folder.rglob('*') if p.is_file() and p.suffix.lower() in EXTENSIONS),key=lambda p:str(p).casefold())
+        self.tracks=sorted((p for p in linked_files(folder) if p.is_file() and p.suffix.lower() in EXTENSIONS),key=lambda p:str(p).casefold())
         self.hierarchy.load(self.tracks,folder)
         self.pages.setCurrentWidget(self.hierarchy)
         return
@@ -371,7 +373,7 @@ class MusicTrackPostprocess(QWidget):
 
     def select_art(self,kind):
         if not self.current:return
-        src,selected_filter=QFileDialog.getOpenFileName(self,_('Select artwork'),'','Images (*.jpg *.jpeg *.png)')
+        src,selected_filter=select_artwork_file(self, _('Select artwork'), 'Images (*.jpg *.jpeg *.png)')
         if not src:return
         try:
             data=Path(src).read_bytes();pix=QPixmap();assert pix.loadFromData(data)

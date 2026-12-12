@@ -546,15 +546,18 @@ class WizardPage(QWidget):
             settings = self.collect()
             source = Path(settings['source']).expanduser().resolve()
             target = Path(settings['target']).expanduser().resolve()
-            if not source.is_dir() or not target.is_dir():
+            if not str(settings['source']).strip() or not str(settings['target']).strip() or not source.is_dir() or not target.is_dir():
                 raise ValueError(_('Source and destination folders must exist.'))
             if source == target or source in target.parents or target in source.parents:
                 raise ValueError(_('Source and destination folders must not be nested.'))
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, _('Wizard'), str(exc))
+            if getattr(self,'_global_controller',None):
+                self._global_start_error=str(exc)
+            else: QMessageBox.warning(self, _('Wizard'), str(exc))
             return
         self.end_action.setCurrentIndex(0)  # Jeder neue Durchgang beginnt mit 'Nichts tun'.
         settings['_wizard_kind']=self.kind
+        settings['_global_run']=bool(getattr(self,'_global_controller',None))
         self.worker = SeriesWorker(settings)
         self._running=True
         activity_event(f"{self.kind}: Verarbeitung gestartet; Quelle={source}; Ziel={target}")
@@ -659,9 +662,18 @@ class WizardPage(QWidget):
             self._current_index=index
             self._total_files=total
             self.progress_status.setText((_('Audio {index} of {total}: {filename}') if self.kind in ('Musik kodieren','Musik-Assistent') else _('Video {index} of {total}: {filename}')).format(index=index, total=total, filename=value))
+            self.current_progress.setRange(0, 100)
             self.current_progress.setValue(0)
             self.overall_progress.setValue(round((100 if self.kind in ('Recode','Remux','Audio-Normalisieren','Videos zusammenfügen','Musik kodieren') else 90)*(index-1)/total))
         elif kind=='progress' and isinstance(value,dict):
+            if value.get('phase') == 'hdr':
+                pct = value.get('percent')
+                self.current_progress.setRange(0, 0 if pct is None else 100)
+                if pct is not None:
+                    self.current_progress.setValue(round(pct))
+                self.progress_status.setText(_(value['hdr_stage']) + ' – ' + str(int(value['hdr_elapsed'])) + ' s')
+                return
+            self.current_progress.setRange(0, 100)
             try:
                 pct=float(value.get('percent',value.get('percentage',0)))
                 pct=max(0,min(100,pct))
@@ -715,7 +727,7 @@ class WizardPage(QWidget):
         if hasattr(window, "set_work_status"):
             window.set_work_status("done")
         self._running = False
-        self._set_navigation_locked(False)
+        if not getattr(self,"_global_controller",None): self._set_navigation_locked(False)
         self.start_button.setEnabled(True)
         self.cancel_button.hide()
         self.immediate_cancel_button.hide()
@@ -763,6 +775,11 @@ class WizardPage(QWidget):
                        f"{_('Artwork/NFO skipped:')} {result.get('scraper_skipped',0)}\n"
                        f"{_('Artwork/NFO errors:')} {result.get('scraper_errors',0)}\n"
                        f"{_('Log file:')} {result.get('log_file','–')}")
+        controller = getattr(self, "_global_controller", None)
+        if controller is not None:
+            callback = lambda: controller.completed(self, bool(aborted or self.worker.cancel_after_file or self.worker.immediate_cancel.is_set()), fatal, errors + int(bool(result.get("scraper_rc",0))))
+            controller.after_thread(self.worker, callback)
+            return
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setText(summary)

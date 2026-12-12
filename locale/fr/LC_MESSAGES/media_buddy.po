@@ -1,0 +1,102 @@
+# French translations for Media-Buddy V2.
+# Copyright (C) 2026 ORGANIZATION
+# This file is distributed under the same license as the Media-Buddy V2 project.
+# FIRST AUTHOR <EMAIL@ADDRESS>, 2026.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Media-Buddy V2 Test 179\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-11-10 12:47+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: fr\n"
+"Language-Team: fr <LL@li.org>\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.18.0\n"
+
+msgid "Settings"
+msgstr "Paramètres"
+
+msgid "Movies"
+msgstr "Films"
+
+msgid "Music videos"
+msgstr "Clips musicaux"
+
+msgid "Processing"
+msgstr "Traitement"
+
+msgid "Cancel"
+msgstr "Annuler"
+
+msgid "Save settings"
+msgstr "Enregistrer les paramètres"
+
+msgid "TV series"
+msgstr "Séries TV"
+
+msgid "Post-process"
+msgstr "Post-traitement"
+
+msgid "Tools"
+msgstr "Outils"
+
+msgid "Select cover"
+msgstr "Choisir la couverture"
+
+msgid "Edit artist"
+msgstr "Modifier l’artiste"
+
+msgid "Play"
+msgstr "Lire"
+
+msgid "Back"
+msgstr "Retour"
+
+msgid "General"
+msgstr "Général"
+
+msgid "Join videos"
+msgstr "Assembler des vidéos"
+
+msgid "Wizards"
+msgstr "Assistants"
+
+msgid "Metadata"
+msgstr "Métadonnées"
+
+msgid "Other videos"
+msgstr "Autres vidéos"
+
+msgid "Video test"
+msgstr "Test vidéo"
+
+msgid "Graphics"
+msgstr "Images"
+
+msgid "Recode"
+msgstr "Réencoder"
+
+msgid "Remux"
+msgstr "Remultiplexer"
+
+msgid "Normalize audio"
+msgstr "Normaliser l’audio"
+
+msgid "Movie processing"
+msgstr "Traitement des films"
+
+msgid "Music video processing"
+msgstr "Traitement des clips musicaux"
+
+msgid "Video processing"
+msgstr "Traitement vidéo"
+
+msgid "TV series processing"
+msgstr "Traitement des séries TV"
+

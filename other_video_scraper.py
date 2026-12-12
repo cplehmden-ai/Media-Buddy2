@@ -2,6 +2,7 @@
 Original videos are READ ONLY. External outputs are never silently overwritten.
 """
 from __future__ import annotations
+import nfo_header
 from linked_media_walk import linked_files
 import json, random, subprocess, tempfile, math, os
 from pathlib import Path
@@ -340,7 +341,7 @@ def write_nfo(path,title,year,genre,plot,mpaa):
     ET.indent(root,space='    ')
     stamp=datetime.now().astimezone().isoformat(timespec='seconds')
     xml=ET.tostring(root,encoding='unicode')
-    path.write_text(f'<?xml version="1.0" encoding="utf-8"?>\n<!-- Created by Media-Buddy V2 Test 138 on {stamp} -->\n{xml}\n',encoding='utf-8')
+    nfo_header.write(root, path)
 
 def process(path,source,output,options=None,log=None):
     options=options or {};path=Path(path);source=Path(source);output=Path(output)

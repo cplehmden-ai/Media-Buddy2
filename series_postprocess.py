@@ -4,6 +4,8 @@ Only the series level is implemented here. Episode editing and online artwork
 selection are deliberately reserved for later tests.
 """
 from __future__ import annotations
+import nfo_header
+from artwork_file_dialog import select_artwork_file
 from gui_i18n import _
 from postprocess_save_guard import can_autosave, report_save_failure
 
@@ -138,7 +140,7 @@ def write_series(path: Path, tree, values):
     dest = path / 'tvshow.nfo'
     temporary = dest.with_suffix('.nfo.tmp')
     try:
-        tree.write(temporary, encoding='utf-8', xml_declaration=True)
+        nfo_header.write(tree, temporary)
         os.replace(temporary, dest)
     finally:
         temporary.unlink(missing_ok=True)
@@ -245,7 +247,7 @@ class ArtworkPreview(QFrame):
     def choose(self):
         if not self.folder:
             return
-        src, selected_filter = QFileDialog.getOpenFileName(self, _('Select artwork'), '', 'Bilder (*.jpg *.jpeg *.png *.webp *.avif *.bmp)')
+        src, selected_filter = select_artwork_file(self, _('Select artwork'), 'Bilder (*.jpg *.jpeg *.png *.webp *.avif *.bmp)')
         if not src:
             return
         dest = self.folder / self.filename
@@ -564,6 +566,7 @@ class EpisodeEditor(QWidget):
         right_layout.addLayout(buttons)
         main.addWidget(right, 1, 3)
         self.list.currentRowChanged.connect(self.switch_episode)
+        self.list.itemDoubleClicked.connect(self.play_selected_episode)
         self.back.clicked.connect(self.go_back)
         self.play.clicked.connect(self.play_episode)
         self.refresh_thumb.clicked.connect(self.renew_thumb)
@@ -624,7 +627,7 @@ class EpisodeEditor(QWidget):
                 return True
             tmp = dest.with_suffix('.nfo.tmp')
             try:
-                self.current_tree.write(tmp,encoding='utf-8',xml_declaration=True)
+                nfo_header.write(self.current_tree, tmp)
                 os.replace(tmp,dest)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -789,6 +792,15 @@ class EpisodeEditor(QWidget):
         finally:
             dialog.cleanup()
 
+    def play_selected_episode(self, item):
+        # Only act on the item actually loaded by the selection handler.
+        row = self.list.row(item)
+        if self.busy or not 0 <= row < len(self.episode_files):
+            return
+        if self.list.currentRow() != row or self.current_file != self.episode_files[row]:
+            return
+        self.play_episode()
+
     def play_episode(self):
         """Launch the configured mpv player for the selected real media file."""
         if self.current_file is None:
@@ -856,6 +868,16 @@ class SeriesPostprocess(QWidget):
         self.episode_editor = EpisodeEditor(self)
         self.pages.addWidget(self.episode_editor)
         self.canvas.episodes.clicked.connect(self.open_episodes)
+        self.list.itemDoubleClicked.connect(self.open_selected_series)
+
+    def open_selected_series(self, item):
+        # Only act on the item actually loaded by the selection handler.
+        row = self.list.row(item)
+        if self.loading or not 0 <= row < len(self.series):
+            return
+        if self.list.currentRow() != row or self.current != self.series[row]:
+            return
+        self.open_episodes()
 
     def open_episodes(self):
         if self.current is None or not self.save_current():

@@ -15,6 +15,21 @@ from tool_manager import get_tool
 EXTENSIONS = {'.mkv', '.mp4', '.m4v', '.avi', '.mov', '.wmv', '.webm', '.mpg', '.mpeg', '.ts', '.m2ts'}
 
 
+def _collect_videos(folder: Path, recursive: bool) -> list[Path]:
+    """Follow directory links, but visit each physical directory only once."""
+    from linked_media_walk import linked_files
+    files = []
+    for path in linked_files(folder, recursive=recursive, unique=True):
+        try:
+            if (path.suffix.lower() in EXTENSIONS
+                    and not path.stem.lower().endswith('-trailer')
+                    and not path.resolve(strict=True).stem.lower().endswith('-trailer')):
+                files.append(path)
+        except (OSError, RuntimeError):
+            continue
+    return sorted(files, key=lambda p: str(p).casefold())
+
+
 class _NextVideoDialog(QDialog):
     """Own the countdown and timer for the whole lifetime of the dialog."""
 
@@ -83,7 +98,7 @@ class VideoTestPage(QWidget):
         # Match the other post-processing entry pages exactly: the same outer
         # margins, stacked-page container and shared entry layout.
         root = QVBoxLayout(self)
-        root.setContentsMargins(5, 5, 5, 5)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self.folder = QLineEdit()
         entry = SingleFolderEntryPage(
@@ -128,9 +143,7 @@ class VideoTestPage(QWidget):
             QMessageBox.warning(self, _('Video test'), str(exc))
             return
         try:
-            iterator = folder.rglob('*') if self.recursive.isChecked() else folder.iterdir()
-            self.files = sorted((p for p in iterator if p.is_file() and p.suffix.lower() in EXTENSIONS),
-                                key=lambda p: str(p).casefold())
+            self.files = _collect_videos(folder, self.recursive.isChecked())
         except OSError as exc:
             QMessageBox.warning(self, _('Video test'), str(exc))
             return
