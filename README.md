@@ -17,6 +17,7 @@ Media-Buddy V2 is a new, Python-based, cross-platform successor to the original 
 - **Batch processing:** Work through multiple files with minimal intervention. Errors are logged so they can be reviewed afterward.
 - **Music:** Look up artists, albums, and tracks, create metadata files, and collect available artwork.
 - **Pictures:** Resize and rework, retouch, scratcjh and dust removal, automatich orientation and cropping. processing black&whie and color negatves wich many options to corect things.
+- 
 The application is designed to **leave original media files untouched** during normal processing. Input and output locations are kept separate; deletion of originals requires an explicit user action and confirmation.
 
 ## Supported platforms — current development version
