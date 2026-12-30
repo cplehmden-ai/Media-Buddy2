@@ -1,8 +1,8 @@
 # Media-Buddy V2
 
-**Media-Buddy V2** is a graphical application for preparing, organizing, and managing your personal video library, with a particular focus on media collections used with **Kodi**. It brings video conversion, metadata retrieval, artwork management, and post-processing together in one place, reducing the amount of repetitive work involved in maintaining a media collection.
+**Media-Buddy V2** is a graphical application for preparing, organizing, and managing your personal media library, with a particular focus on media collections used with **Kodi** or similar systems. It brings conversion, metadata retrieval, artwork management, and post-processing together in one place, reducing the amount of repetitive work involved in maintaining a media collection.
 
-Media-Buddy V2 is a new, Python-based, cross-platform successor to the original Windows-only Media-Buddy. Its interface is currently available in English and German.
+Media-Buddy V2 is a new, Python-based, cross-platform successor to the original Windows-only Media-Buddy.
 
 ## What can Media-Buddy V2 do?
 
