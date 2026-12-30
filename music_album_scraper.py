@@ -13,6 +13,7 @@ import subprocess
 import time
 import uuid
 import xml.etree.ElementTree as ET
+import nfo_reader
 import requests
 from tool_manager import get_tool
 from functools import lru_cache
@@ -22,7 +23,7 @@ AUDIO = {'.flac', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.wma', '.ape
 MB = 'https://musicbrainz.org/ws/2'
 LRCLIB = 'https://lrclib.net/api/get'
 LRCLIB_SEARCH = 'https://lrclib.net/api/search'
-APP_ID = '43E0gEWeUP4r5B1Sb2iY6l0oZX2ZrfIk5Vyy2k7hdv4'
+APP_ID = os.environ.get('MEDIA_BUDDY_LRCLIB_APP_ID', '').strip()
 UA = 'Media-Buddy-V2 (https://github.com/cplehmden-ai/Media-Buddy2)'
 UUID_RE = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
 
@@ -108,7 +109,9 @@ def tag(tags, *names):
 class Client:
     def __init__(self):
         self.session = requests.Session()
-        self.session.headers.update({'User-Agent': UA, 'Accept': 'application/json', 'Lrclib-App-Id': APP_ID})
+        self.session.headers.update({'User-Agent': UA, 'Accept': 'application/json'})
+        if APP_ID:
+            self.session.headers['Lrclib-App-Id'] = APP_ID
         self.lyrics_cache = {}
 
     def get(self, url, params=None, musicbrainz=False):
@@ -1431,7 +1434,7 @@ def preserve_local_album_assets(source, target):
     nfo = next((f for f in source.iterdir() if f.is_file() and f.name.casefold() == 'album.nfo'), None)
     if nfo and not (target / 'album.nfo').exists():
         try:
-            tree = ET.parse(nfo)
+            tree = nfo_reader.parse(nfo)
             root = tree.getroot()
             if root.tag.lower() != 'album':
                 print('[WARN] Local album.nfo has unexpected XML root; not copying:', nfo, flush=True)
@@ -1472,12 +1475,119 @@ def local_catalog_hints(source, album, files):
     return list(dict.fromkeys(found))
 
 
+
+def artist_directory_matches(folder, artist, opts):
+    """Recognize an existing artist directory without relying on its depth."""
+    if not artist:return False
+    values={'artist':artist,'albumartist':artist,'album':'','year':'','disc':1}
+    rendered=safe_folder_pattern(opts.get('artist_folder_pattern','{albumartist}'),values)
+    names={artist_folder_identity(artist)}
+    if rendered:names.add(artist_folder_identity(rendered))
+    if artist_folder_identity(folder.name) in names:return True
+    marker=folder/'artist.nfo'
+    if marker.is_file():
+        try:
+            node=nfo_reader.parse(marker).getroot()
+            return node.tag.lower()=='artist' and artist_folder_identity(node.findtext('name')) in names
+        except (OSError,ET.ParseError):pass
+    return False
+
+
+def album_directory_name_variants(folder):
+    """Labels for comparing a raw folder with the actual tagged album title.
+
+    A download name may start with a year followed by a space rather than
+    ' - ', and end with technical labels such as [24-48]. Retain the full
+    label as a candidate too: a year can be part of a genuine album title.
+    Only the structural comparison uses these alternatives, not the tags or
+    the final edition name. Unrelated category names are never stripped by
+    this function alone; the caller requires a matching unanimous album tag.
+    """
+    label = folder.name.strip()
+    variants = {label, album_folder_name(folder)[1]}
+    suffix = re.compile(r'(?:\s*\[\s*\d{2,3}\s*[-/]\s*\d{2,3}\s*\]|'
+                        r'\s+(?:FLAC|MP3|AAC|ALAC|WAV|LOSSLESS))\s*$', re.I)
+    while True:
+        reduced = suffix.sub('', label).strip()
+        if reduced == label:
+            break
+        label = reduced
+    variants.add(label)
+    variants.add(re.sub(r'^\s*(?:19|20)\d{2}(?:\s*[-–—]\s*|\s+)(?=\S)', '', label))
+    return {artist_folder_identity(name) for name in variants if name.strip()}
+
+
+def music_organization_context(root, source, files, opts, artist, album):
+    """Locate a collection/category, raw album or existing artist/album.
+
+    Categories can occur at any depth. Only a recognizable artist/album
+    structure is already organized; depth alone is no longer evidence.
+    An ambiguous, user-supplied folder is kept as a collection rather than
+    arbitrarily removing it. No category names are hardcoded.
+    """
+    root=Path(root).resolve();source=Path(source).resolve()
+    if source==root:return root,'collection'
+    if not source.is_relative_to(root):return root,'existing'
+    info=[tags_of(f) for f in files]
+    tagged_artists={tag(t,'album_artist','albumartist','album performer','album_performer','band') or
+                    tag(t,'artist','performer','band') for t in info}
+    tagged_artists.discard('')
+    tagged_albums=[tag(t,'album').strip() for t in info]
+    known={normalized_disc_album(a) for a in tagged_albums if a}
+    unanimous=bool(known) and len(known)==1 and all(tagged_albums)
+    # A raw grouped multi-disc album has source=album root; an already
+    # organized single CD can have source=disc directory.
+    album_dir=source.parent if is_disc_folder(source) and source.parent!=root else source
+    parent=album_dir.parent
+    if parent.is_relative_to(root) and artist_directory_matches(parent,artist,opts):
+        return (parent.parent if parent!=root else root),'existing'
+    if album_dir!=source:
+        # Without a verified artist root avoid rearranging individual discs
+        # of an otherwise unrecognized release.
+        return root,'existing'
+    if len(tagged_artists)==1 and artist_directory_matches(source,next(iter(tagged_artists)),opts):
+        return source.parent,'artist'
+    marker=(source/'album.nfo').is_file() or any(
+        p.is_file() and p.suffix.lower()=='.txt' and UUID_RE.fullmatch(p.stem)
+        for p in source.iterdir())
+    discs=any(f.parent!=source and is_disc_folder(f.parent) for f in files)
+    inferred_artist,inferred_album=album_folder_name(source)
+    # Recognize the album name with or without a conventional artist/year
+    # prefix, or its configured album folder pattern.
+    year=next((tag(t,'date','year','originaldate','originalyear')[:4] for t in info
+               if tag(t,'date','year','originaldate','originalyear')), 'Unknown')
+    values={'artist':artist,'albumartist':artist,'album':album,'year':year,'disc':1}
+    rendered=safe_folder_pattern(opts.get('album_folder_pattern','{year} - {album}'),values)
+    normalized_names=album_directory_name_variants(source)
+    expected_names={artist_folder_identity(album),
+                    artist_folder_identity(album+edition_suffix_from_source(source,album))}
+    if rendered:
+        expected_names.add(artist_folder_identity(rendered))
+    named=unanimous and bool(expected_names & normalized_names)
+    inferred=bool(inferred_artist and inferred_album and not known and len(files)>1 and
+                  all(filename_track(f)[0] is not None for f in files))
+    if marker or discs or named or inferred:
+        return source.parent,'album'
+    # All tracks from one tagged album may be loose in a category: maintain
+    # the complete category path, but process the album as one release.
+    if unanimous and len(tagged_artists)<=1:return source,'collection_album'
+    # For older explicitly arranged trees whose tags are incomplete, keep
+    # their existing layout instead of guessing an artist or moving assets.
+    if not tagged_artists and len(source.relative_to(root).parts)>=2:
+        return root,'existing'
+    return source,'collection'
+
 def process(source, opts, client, files=None):
     if files is None:
         files = sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() in AUDIO)
     if not files:
         return False
     artist, album = album_info(source, files)
+    collection=Path(opts['source']).resolve()
+    group_root, structure=music_organization_context(collection,source,files,opts,artist,album)
+    opts=dict(opts,source=str(group_root))
+    if group_root!=collection:
+        print('[MUSIC STRUCTURE] Collection:', group_root, 'type=', structure, flush=True)
     # Capture the authoritative album tag BEFORE MusicBrainz can replace the
     # working album title. The central artwork tree must follow this tag.
     central_tagged_album = next((tag(tags_of(f), 'album').strip()
@@ -1485,10 +1595,9 @@ def process(source, opts, client, files=None):
     folder_artist = artist  # original ALBUMARTIST spelling wins for new folders
     if source.resolve() == Path(opts['source']).resolve() and not artist:
         print('[WARN] No tagged artist at music root; never using root folder name as artist', flush=True)
-    # The selected input root is always a collection, never an album.
-    # Even when all files are numbered or have album tags, its tracks must
-    # be identified individually (and may belong to unrelated releases).
-    if source.resolve() == Path(opts['source']).resolve():
+    # The selected input root remains a collection. Nested categories also
+    # process independent tracks unless they contain one identified album.
+    if source.resolve() == Path(opts['source']).resolve() and structure!='collection_album':
         print('[INFO] Collection root: processing independent tracks:', source, flush=True)
         return process_single(source, files, opts, client)
     markers = [p for p in source.iterdir() if p.is_file() and p.suffix.lower() == '.txt' and UUID_RE.fullmatch(p.stem)]
@@ -1515,14 +1624,13 @@ def process(source, opts, client, files=None):
     # A lone file in an artist directory is not proof of an album, even when
     # historical tags contain an album or release UUID. Preserve genuine
     # artist/album directories (two or more levels beneath the collection root).
-    depth = len(source.absolute().relative_to(Path(opts['source']).expanduser().absolute()).parts)
-    if len(files) == 1 and depth == 1 and not markers:
+    if len(files) == 1 and structure == 'artist' and not markers:
         print('[INFO] Single-track artist folder; album identification not required:', source, flush=True)
         return process_single(source, files, opts, client)
     # A deliberate Artist/Album hierarchy is stronger evidence than incomplete
     # or inconsistent tags. Keep local cover albums together even when MB has
     # no recording/release for their performances.
-    if depth >= 2 and not looks_like_album:
+    if structure in ('existing','album') and not looks_like_album:
         looks_like_album = True
         print('[ALBUM STRUCTURE] Preserving explicit artist/album directory:', source, flush=True)
     if not looks_like_album:
@@ -1600,7 +1708,7 @@ def process(source, opts, client, files=None):
                       source, flush=True)
         else:
             print('[WARN] No MusicBrainz release candidates:', source, flush=True)
-    if release and depth >= 2 and 'scored' in locals() and scored and scored[0][0] < 60:
+    if release and structure=='existing' and 'scored' in locals() and scored and scored[0][0] < 60:
         print('[ALBUM LOCAL] Rejecting low album score:', f'{scored[0][0]:.1f}', '(minimum 60)', flush=True)
         release = None
     if release and 'scored' in locals() and scored and scored[0][0] < 60:
@@ -1651,7 +1759,7 @@ def process(source, opts, client, files=None):
     root = Path(opts['source']).resolve()
     # Existing artist/album trees are valid targets for metadata enrichment.
     # This is a structural check, not a license to move or overwrite tracks.
-    already_organized = source.resolve() != root and len(source.absolute().relative_to(Path(opts['source']).expanduser().absolute()).parts) >= 2
+    already_organized = structure=='existing'
     existing_album_root = source.parent if is_disc_folder(source) else source
     if already_organized:
         print('[MUSIC ART] Existing organized album:', existing_album_root, flush=True)
@@ -1905,7 +2013,7 @@ def process(source, opts, client, files=None):
             primary_id = (exact_artist or {}).get('id', '')
         if primary_id:
             primary_local = (resolved_album_root.parent if resolved_album_root is not None
-                             else source.parent if depth >= 2 else source)
+                             else source if structure=='artist' else root / existing_artist_folder(root,clean(primary_name)))
             try:
                 process_single_artist(primary_name, primary_id, primary_local,
                                       opts.get('artist_artwork_root', '').strip(),

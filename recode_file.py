@@ -15,6 +15,7 @@ import os
 import re
 import csv
 import tempfile
+import shutil
 from hdr_pipeline import inspect as inspect_hdr, restore as restore_hdr, HDRPipelineError, hdr_callbacks, check_cancel, set_hdr_duration
 from fractions import Fraction
 from ffmpeg_manager import run_tool
@@ -24,14 +25,34 @@ from progress_manager import ProgressTracker, ffmpeg_position, format_duration
 from stream_optimizer import select_streams, normalize_language
 from recode_audio_bridge import plan_selected_audio, describe_audio_plan
 from audio_engine import rescue_plan
-from frame_rate_manager import inspect_timing, encoder_timing_args, verify_timing, FrameRateError
-from encoder_manager import CODECS, CODEC_NAMES, EncoderError, resolve_encoder
+from frame_rate_manager import inspect_timing, encoder_timing_args, p7_encoder_timing_args, p7_preencode_pts_filter, verify_timing, FrameRateError
+from encoder_manager import (CODECS, CODEC_NAMES, EncoderError, resolve_encoder,
+                             input_decoder_candidate, decoder_input_args, probe_input_decoder,
+                             resolve_input_decoder, decoder_execution_failure)
 from quality_profiles import PROFILES, LABELS, codec_args
 from recode_mission import RecodeMission, MissionError
 
 
 class RecodeError(RuntimeError):
     pass
+
+
+def p7_qsv_input_args(encoder: str, preencode_pts_repair: bool,
+                      stream_index: int, decoder_usable: bool | None = None) -> list[str]:
+    """Select the input decoder only for the known P7 timing-repair case.
+
+    These arguments must precede the source -i. Use the actual stream index
+    rather than accidentally selecting an attached picture or another video.
+    """
+    if preencode_pts_repair and encoder == 'hevc_qsv' and decoder_usable is not False:
+        return [f'-c:{stream_index}', 'hevc_qsv']
+    return []
+
+
+def probe_p7_qsv_decoder(tools, source: Path, stream_index: int, *, on_log=print) -> bool:
+    """Compatibility entry point for the Test 282m diagnostic."""
+    return probe_input_decoder(tools, source, stream_index, 'hevc_qsv',
+                               on_log=on_log, runner=run_ffmpeg)
 
 
 CONTAINERS = {'.mkv': 'matroska', '.mp4': 'mp4', '.ts': 'mpegts'}
@@ -208,7 +229,8 @@ def _metadata_timing(video: dict) -> dict:
 def _run_segmented_cut(tools, source: Path, destination: Path, segments,
                        selected_audio, encoder, quality_level, bit_depth, hdr_active, audio_plan,
                        audio_output_args, container, on_progress,
-                       result, temp: Path, video_filter: str | None = None) -> None:
+                       result, temp: Path, video_filter: str | None = None, on_diagnostics=None,
+                       input_decoder=None, video_stream_index=None) -> None:
     """Encode seeked segments independently; losslessly concatenate identical streams."""
     import tempfile
     from progress_manager import ProgressTracker, ffmpeg_position
@@ -224,8 +246,10 @@ def _run_segmented_cut(tools, source: Path, destination: Path, segments,
             length = end - begin
             part = folder / f'segment_{number:04d}{destination.suffix.lower()}'
             enc_args, _, _ = _quality_encoder_args(encoder, quality_level, bit_depth, hdr=hdr_active)
-            args = ['-ss', f'{begin:.6f}', '-i', str(source),
-                    '-map', '0:v:0',
+            args = ['-loglevel', 'level+verbose' if input_decoder else 'level+info',
+                    '-ss', f'{begin:.6f}', *decoder_input_args(input_decoder, video_stream_index),
+                    '-i', str(source),
+                    '-map', f'0:{video_stream_index}' if input_decoder else '0:v:0',
                     *[x for track in audio_plan for x in ('-map', f'0:{track.source_index}')],
                     '-t', f'{length:.6f}', '-map_metadata', '-1', '-map_chapters', '-1',
                     *enc_args, *(['-vf', video_filter] if video_filter else []),
@@ -243,7 +267,7 @@ def _run_segmented_cut(tools, source: Path, destination: Path, segments,
                 data['phase'] = 'encoding'
                 if on_progress:
                     on_progress(data)
-            run_ffmpeg(tools, args, on_progress=progress)
+            run_ffmpeg(tools, args, on_progress=progress,on_diagnostics=on_diagnostics)
             if not part.is_file() or part.stat().st_size == 0:
                 raise RecodeError(f'Empty segment output: {number}')
             parts.append(part)
@@ -254,11 +278,11 @@ def _run_segmented_cut(tools, source: Path, destination: Path, segments,
                                ''.join(f"file '{part.name}'\n" for part in parts),
                                encoding='utf-8')
         print(f'Joining {len(parts)} segments without re-encoding...', flush=True)
-        join_args = ['-f', 'concat', '-safe', '0', '-i', str(concat_list),
+        join_args = ['-loglevel','level+info','-f', 'concat', '-safe', '0', '-i', str(concat_list),
                      '-map', '0:v:0', '-map', '0:a?', '-c', 'copy',
                      *[x for i, track in enumerate(audio_plan) for x in (f'-disposition:a:{i}', 'default' if track.default else '0')],
                      '-f', container, str(temp)]
-        run_ffmpeg(tools, join_args)
+        run_ffmpeg(tools, join_args,on_diagnostics=on_diagnostics)
         result['segment_commands'] = segment_commands
         result['join_command'] = [str(tools.ffmpeg), '-nostdin', '-hide_banner',
                                   '-nostats', '-progress', 'pipe:1', *join_args]
@@ -437,12 +461,53 @@ def _verify_copied_dv_metadata(source_video: dict, output_info: dict) -> dict:
             'note': 'Profile and compatibility signaling verified; BL/EL/RPU bitstream identity not yet verified'}
 
 
+def preserve_hdr_review(staged,info,destination, *, dynamic_hdr=True):
+    """Move a complete candidate aside without another encode or large copy."""
+    staged=Path(staged);destination=Path(destination)
+    rebuilt=info.get('review_candidate')
+    candidates=[]
+    if rebuilt is not None:
+        candidates.append((Path(rebuilt),'HDR mux (not verified)'))
+    candidates.append((staged,'encoded base video (HDR restoration not verified)' if dynamic_hdr else 'processed video (not verified)'))
+    failure=None
+    for candidate,kind in candidates:
+        try:
+            if not candidate.is_file() or candidate.stat().st_size==0:continue
+            label='HDR-REVIEW' if dynamic_hdr else 'RECODE-REVIEW'
+            review=destination.with_name(f'{destination.stem}.{label}-{uuid.uuid4().hex[:12]}{destination.suffix}.review')
+            # Same filesystem as the output for ordinary recode jobs.
+            if review.exists():continue
+            os.replace(candidate,review)
+            if dynamic_hdr:
+                for key,suffix in (('rpu','.rpu.bin'),('hdr_json','.hdr10plus.json')):
+                    original=info.get(key)
+                    if original and Path(original).is_file():
+                        saved=review.with_name(review.name+suffix)
+                        created=False
+                        try:
+                            # Unique review name: never overwrite existing metadata.
+                            with Path(original).open('rb') as src,saved.open('xb') as dst:
+                                created=True
+                                shutil.copyfileobj(src,dst)
+                        except OSError as exc:
+                            if created:
+                                try:saved.unlink(missing_ok=True)
+                                except OSError:pass
+                            print(f'[HDR WARNING] Could not retain {key}: {exc}',file=sys.stderr,flush=True)
+                        else:
+                            print(f'[HDR] Original metadata retained: {saved}',flush=True)
+            return review,kind
+        except OSError as error:
+            failure=error
+    raise failure or OSError('No completed candidate could be preserved')
+
+
 def _recode_file_impl(source: str | Path, destination: str | Path, *,
                 config_path: str | Path | None = None, on_progress=None,
                 dry_run: bool = False, encoder_override: str | None = None,
                 allow_fallback: bool | None = None,
                 full_frame_analysis: bool | None = None, _hdr_work: Path | None = None,
-                mission: RecodeMission | None = None, on_plan=None) -> dict:
+                mission: RecodeMission | None = None, on_plan=None, review_destination=None) -> dict:
     source = Path(source).expanduser().resolve()
     destination = Path(os.path.abspath(Path(destination).expanduser()))
     if not source.is_file():
@@ -612,19 +677,11 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
                                    Path(__file__).resolve().parent, _hdr_work,
                                    convert_p7=p7_conversion)
         except HDRPipelineError as exc:
-            if not p7_conversion:
-                raise
-            dv_fallback_reason = str(exc)
-            if on_plan:
-                on_plan(f'[HDR WARNING] P7 -> P8.1 preflight failed: {exc}; falling back to original P7 streamcopy')
-            print(f'[HDR WARNING] P7 -> P8.1 preflight failed: {exc}', file=sys.stderr, flush=True)
-            print('[HDR WARNING] Falling back to original P7 video streamcopy.', file=sys.stderr, flush=True)
-            video_mode = 'copy'
-            p7_conversion = False
-            encoder, selected_backend, encoder_notes = 'copy', 'copy', []
-            mode_notes.append('WARNING: P7 -> P8.1 preflight rejected; original P7 streamcopy fallback')
-            hdr_info = {'format': 'HDR10' if transfer == 'smpte2084' else 'Dolby Vision',
-                        'dolby_vision': True, 'hdr10plus': False}
+            if p7_conversion:
+                message=f'[HDR WARNING] P7 -> P8.1 preflight failed: {exc}; original retained, recode not started'
+                if on_plan:on_plan(message)
+                print(message,file=sys.stderr,flush=True)
+            raise
     elif video.get('codec_name') == 'hevc':
         hdr_info['hdr10plus'] = any('HDR10+' in str(item.get('side_data_type', '')).upper()
                                     for item in video.get('side_data_list', []))
@@ -660,6 +717,12 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             mode_notes.append(f"4K frame halving: {half_4k['source_fps']} fps -> half (framestep=2)")
     active_video_filter = (deinterlace['filter'] if deinterlace['applied'] else
                            half_4k['filter'] if half_4k['applied'] else None)
+    preencode_pts_repair=bool(video_mode=='recode' and p7_conversion and
+                             hdr_info.get('source_pts_method')=='packet-repaired')
+    if preencode_pts_repair:
+        pts_filter=p7_preencode_pts_filter(video)
+        active_video_filter=','.join(x for x in (active_video_filter,pts_filter) if x)
+        mode_notes.append('Sparse P7 source PTS duplicates: correcting decoded timestamps before encoding')
 
     if dynamic_hdr and video_mode == 'recode' and (codec != 'hevc' or suffix != '.mkv'):
         raise RecodeError(
@@ -680,6 +743,12 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
     if cutting:
         source_timing = _metadata_timing(video)
         print(f"Cutlist detected: {len(segments)} segments; skipping full-source frame scan.", flush=True)
+    elif exhaustive_analysis and p7_conversion:
+        # P7 has its own count/PTS checks, including known local duplicates.
+        # Avoid a redundant strict full-decode on the uncorrected source.
+        exhaustive_analysis = False
+        source_timing = _metadata_timing(video)
+        if on_plan:on_plan('[HDR P7 timing] Using dedicated HDR timing verification instead of redundant full-frame analysis.')
     elif exhaustive_analysis:
         print("Analyzing full-source frame timing (diagnostic mode)...", flush=True)
         source_timing = inspect_timing(tools, source, video)
@@ -975,6 +1044,14 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
     if suffix == '.mp4' and embedded_subs:
         adjustments.append('MP4: compatible text subtitles converted to mov_text')
     # Never silently discard selected subtitles; sidecars are verified before publication.
+    selected_decoder = None
+
+    def active_decoder(chosen_encoder):
+        # A software encoder fallback must not keep using the failed GPU.
+        candidate = input_decoder_candidate(video.get('codec_name'), chosen_encoder,
+                                            hardware_enabled=hardware_enabled, video_mode=video_mode)
+        return selected_decoder if candidate == selected_decoder else None
+
     def build_args(chosen_encoder: str) -> list[str]:
         encode_options, quality_mode = (['-c:v', 'copy'], 'copy') if video_mode == 'copy' else _quality_encoder_args(chosen_encoder, quality_level, source_bit_depth, hdr=hdr_info['format'] in ('HLG','HDR10'))[:2]
         # Preserve color signaling for HLG and HDR10 (and DV P8.1 HDR10 base).
@@ -983,14 +1060,23 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             color_args=['-pix_fmt',('p010le' if chosen_encoder.endswith(('_qsv','_nvenc','_amf')) else 'yuv420p10le'),'-color_primaries',video.get('color_primaries') or 'bt2020',
                         '-color_trc',video.get('color_transfer') or 'arib-std-b67',
                         '-colorspace',video.get('color_space') or 'bt2020nc']
-        return ['-i', str(source), *[item for sub in additional_subs for item in ('-i', str(sub['path']))], '-map', '0:V?',
+        timing_args = []
+        if video_mode != 'copy':
+            if p7_conversion:
+                timing_args = p7_encoder_timing_args(video)
+            elif deinterlace['applied'] or half_4k['applied']:
+                timing_args = ['-fps_mode:v:0', 'passthrough']
+            else:
+                timing_args = encoder_timing_args(source_timing)
+        return ['-loglevel','level+verbose' if (p7_conversion and video_mode=='recode') or active_decoder(chosen_encoder) else 'level+info',
+                *decoder_input_args(active_decoder(chosen_encoder), video['index']), '-i', str(source), *[item for sub in additional_subs for item in ('-i', str(sub['path']))], '-map', '0:V?',
                 *[part for track in audio_plan for part in ('-map', f'0:{track.source_index}')],
                 *[part for index in embedded_subs for part in ('-map', f'0:{index}')],
                 *[part for i in range(len(additional_subs)) for part in ('-map', f'{i+1}:0')],
                 '-map_metadata', '0', *chapter_args,
                 *encode_options, *color_args,
                 *(['-vf', active_video_filter] if active_video_filter else []),
-                *(encoder_timing_args(source_timing) if video_mode != 'copy' and not (deinterlace['applied'] or half_4k['applied']) else ['-fps_mode:v:0', 'passthrough'] if (deinterlace['applied'] or half_4k['applied']) else []),
+                *timing_args,
                 *audio_output_args(audio_plan),
                 '-c:s', subtitle_codec,
                 *[arg for i, sub in enumerate(additional_subs) for arg in
@@ -1018,6 +1104,21 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
               f"({rate_reason}); default={track.default}")
     emit_plan(f'[PLAN] Audio filter: {audio_filter or "none"}')
     emit_plan(f'[PLAN] Streamcopy video: {video_mode == "copy"}; cutlist: {cutting}')
+    decoder_probe = None
+    requested_decoder = input_decoder_candidate(video.get('codec_name'), encoder,
+                                                hardware_enabled=hardware_enabled, video_mode=video_mode)
+    # The existing multi-video pipeline maps every video stream; keep it on
+    # native decoding until each individual stream can be probed separately.
+    if requested_decoder and len(videos) == 1:
+        selected_decoder, decoder_probe = resolve_input_decoder(
+            tools, source, video, encoder, hardware_enabled=hardware_enabled,
+            video_mode=video_mode, verify_hardware=not dry_run, on_log=emit_plan,
+            video_filter=active_video_filter)
+    elif requested_decoder:
+        emit_plan('[DECODER] Multiple video streams; keeping native input decoders.')
+    if video_mode == 'recode':
+        emit_plan(f'[PLAN] Input decoder: {selected_decoder or "native"}; output encoder: {encoder}'
+                  + (' (decoder not tested in dry run)' if dry_run and selected_decoder else ''))
     args = build_args(encoder)
     temp = destination.with_name(f'.{destination.stem}.recode-{uuid.uuid4().hex}.part{suffix}')
     args.append(str(temp))
@@ -1039,6 +1140,11 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
               'muxed_external_subtitles': [str(x['path']) for x in additional_subs],
               'command': [str(tools.ffmpeg), '-nostdin', '-hide_banner', '-nostats', '-progress', 'pipe:1', *args]}
     result['dolby_vision_conversion'] = ({'from_profile': 7, 'to_profile': 8, 'compatibility_id': 1, 'enhancement_layer': 'discarded', 'explicitly_permitted': True} if p7_conversion else None)
+    result['preencode_pts_repair']=preencode_pts_repair
+    result['video_decoder'] = selected_decoder or ('copy' if video_mode == 'copy' else 'native')
+    result['requested_video_decoder'] = requested_decoder or result['video_decoder']
+    result['decoder_probe'] = decoder_probe
+    result['qsv_decoder_probe'] = decoder_probe if requested_decoder and requested_decoder.endswith('_qsv') else None
     result['software_fallback_enabled'] = fallback_enabled
     result['dolby_vision_streamcopy_fallback'] = bool(dv_fallback_reason)
     result['dolby_vision_fallback_reason'] = dv_fallback_reason
@@ -1051,12 +1157,13 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
     from audio_engine import encoder_failure
     from types import SimpleNamespace
     def execute_with_audio_rescue(chosen_encoder, progress_callback):
-        nonlocal audio_plan, args
+        nonlocal audio_plan, args, selected_decoder, tracker
         rescue_codecs = ([audio_config.get('FallbackCodec', 'eac3')] if force_audio_recode else [audio_config.get('FallbackCodec', 'eac3'), 'ac3', 'aac'])
         if not cutting and not force_audio_recode:
             rescue_codecs.append('copy')
         attempted = {x.codec for x in audio_plan if not x.copy}
         current = chosen_encoder
+        result['video_decoder'] = active_decoder(current) or ('copy' if video_mode == 'copy' else 'native')
         rescue_index = 0
         while True:
             temp.unlink(missing_ok=True)
@@ -1067,15 +1174,32 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
                         current, quality_level, source_bit_depth,
                         hdr_info['format'] in ('HLG', 'HDR10'),
                         audio_plan, audio_output_args, CONTAINERS[suffix],
-                        on_progress, result, temp, active_video_filter)
+                        on_progress, result, temp, active_video_filter, on_diagnostics=emit_plan,
+                        input_decoder=active_decoder(current), video_stream_index=video['index'])
                 else:
                     args = build_args(current) + [str(temp)]
+                    if p7_conversion and video_mode == 'recode':
+                        emit_plan(f'[HDR P7 timing] Decoder={result["video_decoder"]}; Encoder={current}; source time_base={video.get("time_base")}; '
+                                  f'avg_frame_rate={video.get("avg_frame_rate")}; '
+                                  f'encoder time_base={p7_encoder_timing_args(video)[-1]}; fps_mode=passthrough; preencode PTS repair={preencode_pts_repair}')
+                        if preencode_pts_repair:emit_plan(f'[HDR P7 timing] Pre-encoder filter: {p7_preencode_pts_filter(video)}')
                     result['command'] = [str(tools.ffmpeg), '-nostdin', '-hide_banner',
                                          '-nostats', '-progress', 'pipe:1', *args]
-                    run_ffmpeg(tools, args, on_progress=progress_callback)
+                    run_ffmpeg(tools, args, on_progress=progress_callback,on_diagnostics=emit_plan)
             except FFmpegCancelled:
                 raise
             except FFmpegError as error:
+                if active_decoder(current) and decoder_execution_failure(error):
+                    # Only retry a failed, incomplete encode with an explicit
+                    # decoder error. Keep the requested output encoder and
+                    # quality; don't restart successful jobs on warnings.
+                    emit_plan(f'[DECODER WARNING] {selected_decoder} failed during decoding: {error}; '
+                              f'retrying with native input decoder and {current} encoder.')
+                    result['decoder_fallback_reason'] = str(error)
+                    selected_decoder = None
+                    result['video_decoder'] = 'native'
+                    tracker = ProgressTracker(output_duration)
+                    continue
                 message = str(error).lower()
                 if not encoder_failure(SimpleNamespace(stderr=message)) or not any(
                     token in message for token in ('aost#', 'audio', 'dca', 'ac3', 'eac3', 'aac', 'opus', 'flac', 'mp3')):
@@ -1105,6 +1229,8 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         return
 
     sidecars: list[tuple[Path, Path, dict]] = []
+    encode_completed=False
+    keep_temp=False
     try:
         tracker = ProgressTracker(output_duration)
         def report(values):
@@ -1117,36 +1243,19 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         start = time.monotonic()
         try:
             execute_with_audio_rescue(encoder, report)
+            encode_completed=True
             if on_progress:
                 on_progress({**tracker.update(tracker.last_position), 'phase': 'verifying',
                              'duration_seconds': output_duration})
             if dynamic_hdr and video_mode == 'recode':
-                try:
-                    result['hdr_verification'] = restore_hdr(temp, hdr_info, tools.ffmpeg, tools.ffprobe,
-                                                             Path(__file__).resolve().parent, _hdr_work)
-                except HDRPipelineError as hdr_error:
-                    if not p7_conversion:
-                        raise
-                    if on_plan:
-                        on_plan(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}; falling back to original P7 streamcopy')
-                    print(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}', file=sys.stderr, flush=True)
-                    print('[HDR WARNING] Rebuilding output with original P7 video streamcopy.', file=sys.stderr, flush=True)
-                    temp.unlink(missing_ok=True)
-                    video_mode = 'copy'
-                    p7_conversion = False
-                    dv_fallback_reason = str(hdr_error)
-                    encoder = 'copy'
-                    hdr_info = {'format': 'HDR10' if transfer == 'smpte2084' else 'Dolby Vision',
-                                'dolby_vision': True, 'hdr10plus': False}
-                    fallback_args = build_args('copy') + [str(temp)]
-                    run_ffmpeg(tools, fallback_args, on_progress=report)
-                    result.update(video_mode='copy',video_encoder='copy',encoder_backend='copy',
-                                  quality_mode='copy',video_codec=video.get('codec_name'),
-                                  dolby_vision_conversion=None, dolby_vision_streamcopy_fallback=True,
-                                  dolby_vision_fallback_reason=dv_fallback_reason,
-                                  command=[str(tools.ffmpeg), '-nostdin','-hide_banner','-nostats',
-                                           '-progress','pipe:1',*fallback_args])
-                    result['container_adjustments'].append('WARNING: P7 -> P8.1 restore failed; original P7 streamcopy fallback')
+                result['hdr_verification'] = restore_hdr(temp, hdr_info, tools.ffmpeg, tools.ffprobe,
+                                                         Path(__file__).resolve().parent, _hdr_work)
+                if result['hdr_verification'].get('timing_warnings') or result['hdr_verification'].get('review_required'):
+                    result['retain_original'] = True
+                    if result['hdr_verification'].get('best_effort'):
+                        emit_plan('[HDR WARNING] Completed HDR mux retained with unverified picture-to-metadata alignment. Original will NOT be automatically deleted. Manual review required.')
+                    else:
+                        emit_plan('[HDR WARNING] Encoded output retained with timing warning; original should be kept for manual review.')
             output_info = probe_json(tools, temp)
             if deinterlace['applied']:
                 output_video = next(s for s in output_info['streams'] if s.get('codec_type') == 'video')
@@ -1168,7 +1277,7 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         except FFmpegCancelled:
             raise
         except FFmpegError as hardware_error:
-            if video_mode == 'copy' or encoder == software_encoder or not fallback_enabled:
+            if encode_completed or video_mode == 'copy' or encoder == software_encoder or not fallback_enabled:
                 raise
             # Never treat a failed hardware encode as successful. Restart cleanly.
             print(f'Hardware encoder failed: {hardware_error}; retrying with {software_encoder} (same-codec software fallback).',
@@ -1183,36 +1292,19 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             result['command'] = [str(tools.ffmpeg), '-nostdin', '-hide_banner', '-nostats',
                                  '-progress', 'pipe:1', *fallback_args]
             execute_with_audio_rescue(software_encoder, report)
+            encode_completed=True
             if on_progress:
                 on_progress({**tracker.update(tracker.last_position), 'phase': 'verifying',
                              'duration_seconds': output_duration})
             if dynamic_hdr and video_mode == 'recode':
-                try:
-                    result['hdr_verification'] = restore_hdr(temp, hdr_info, tools.ffmpeg, tools.ffprobe,
-                                                             Path(__file__).resolve().parent, _hdr_work)
-                except HDRPipelineError as hdr_error:
-                    if not p7_conversion:
-                        raise
-                    if on_plan:
-                        on_plan(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}; falling back to original P7 streamcopy')
-                    print(f'[HDR WARNING] P7 -> P8.1 verification failed: {hdr_error}', file=sys.stderr, flush=True)
-                    print('[HDR WARNING] Rebuilding output with original P7 video streamcopy.', file=sys.stderr, flush=True)
-                    temp.unlink(missing_ok=True)
-                    video_mode = 'copy'
-                    p7_conversion = False
-                    dv_fallback_reason = str(hdr_error)
-                    encoder = 'copy'
-                    hdr_info = {'format': 'HDR10' if transfer == 'smpte2084' else 'Dolby Vision',
-                                'dolby_vision': True, 'hdr10plus': False}
-                    fallback_args = build_args('copy') + [str(temp)]
-                    run_ffmpeg(tools, fallback_args, on_progress=report)
-                    result.update(video_mode='copy',video_encoder='copy',encoder_backend='copy',
-                                  quality_mode='copy',video_codec=video.get('codec_name'),
-                                  dolby_vision_conversion=None, dolby_vision_streamcopy_fallback=True,
-                                  dolby_vision_fallback_reason=dv_fallback_reason,
-                                  command=[str(tools.ffmpeg), '-nostdin','-hide_banner','-nostats',
-                                           '-progress','pipe:1',*fallback_args])
-                    result['container_adjustments'].append('WARNING: P7 -> P8.1 restore failed; original P7 streamcopy fallback')
+                result['hdr_verification'] = restore_hdr(temp, hdr_info, tools.ffmpeg, tools.ffprobe,
+                                                         Path(__file__).resolve().parent, _hdr_work)
+                if result['hdr_verification'].get('timing_warnings') or result['hdr_verification'].get('review_required'):
+                    result['retain_original'] = True
+                    if result['hdr_verification'].get('best_effort'):
+                        emit_plan('[HDR WARNING] Completed HDR mux retained with unverified picture-to-metadata alignment. Original will NOT be automatically deleted. Manual review required.')
+                    else:
+                        emit_plan('[HDR WARNING] Encoded output retained with timing warning; original should be kept for manual review.')
             output_info = probe_json(tools, temp)
             if deinterlace['applied']:
                 output_video = next(s for s in output_info['streams'] if s.get('codec_type') == 'video')
@@ -1252,6 +1344,7 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         result['elapsed_seconds'] = round(time.monotonic() - start, 2)
         result['average_speed'] = round(output_duration / result['elapsed_seconds'], 2) if output_duration and result['elapsed_seconds'] else None
         result['hardware_encoding_used'] = video_mode != 'copy' and result['video_encoder'] != software_encoder
+        result['hardware_decoding_used'] = result['video_decoder'] not in ('native', 'copy')
         check_cancel()
         output_existed_before_publish = destination.exists()
         # Serialize publication of the same destination. The lock is acquired only
@@ -1303,9 +1396,30 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
             on_progress({**tracker.update(output_duration, complete=True), 'phase': 'complete',
                          'duration_seconds': output_duration})
         return result
+    except FFmpegCancelled:
+        raise
+    except Exception as exc:
+        if encode_completed and temp.is_file():
+            # The caller receives a failure, so an unchecked result must not
+            # enter a scraper/library or register its source for deletion.
+            # Keep the best completed candidate with a non-video suffix.
+            try:
+                review,kind=preserve_hdr_review(temp,hdr_info,review_destination or destination, dynamic_hdr=dynamic_hdr and video_mode=='recode')
+            except OSError as save_error:
+                keep_temp=True
+                message=f'[RECODE WARNING] Could not rename completed recode for review: {save_error}; kept at {temp}; verification error: {exc}'
+            else:
+                message=f'[RECODE WARNING] Completed {kind} retained for manual review: {review}; verification error: {exc}'
+                saved_metadata=[review.with_name(review.name+suffix) for suffix in ('.rpu.bin','.hdr10plus.json')]
+                saved_metadata=[str(path) for path in saved_metadata if path.is_file()]
+                if saved_metadata:message+='; original HDR metadata retained: '+', '.join(saved_metadata)
+            if on_plan:on_plan(message)
+            print(message,file=sys.stderr,flush=True)
+            raise RecodeError(message) from exc
+        raise
     finally:
-        # Failed/partial results must never appear as completed videos.
-        temp.unlink(missing_ok=True)
+        # Never publish incomplete/unchecked video under the normal filename.
+        if not keep_temp:temp.unlink(missing_ok=True)
         for staged, _, _ in sidecars:
             staged.unlink(missing_ok=True)
 
@@ -1317,7 +1431,7 @@ def recode_file(source: str | Path, destination: str | Path, *,
                 allow_fallback: bool | None = None,
                 full_frame_analysis: bool | None = None,
                 mission: RecodeMission | dict | str | Path | None = None,
-                on_plan=None) -> dict:
+                on_plan=None, review_destination=None) -> dict:
     """Run one file. Mission overrides only per-file intent, never technical safety.
 
     Legacy calls without mission remain supported during controller migration.
@@ -1338,7 +1452,7 @@ def recode_file(source: str | Path, destination: str | Path, *,
                                  allow_fallback=allow_fallback,
                                  full_frame_analysis=full_frame_analysis,
                                  _hdr_work=Path(directory), mission=mission,
-                                 on_plan=on_plan)
+                                 on_plan=on_plan, review_destination=review_destination)
 
 
 def main() -> int:

@@ -1,9 +1,11 @@
 """Other-video wizard orchestration. Never changes or deletes source files."""
 from __future__ import annotations
+from log_text import log_message, display_message
 from linked_media_walk import linked_files
 from original_cleanup import start_run, add_success
 import json
 from pathlib import Path
+from log_manager import debug_logging_enabled, append_log_line
 import tempfile
 import traceback
 import os
@@ -29,14 +31,15 @@ def profile(video):
 def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_requested=lambda: False, immediate_requested=lambda: False):
     source = Path(settings['source']).expanduser().absolute()
     target = Path(settings['target']).expanduser().resolve()
-    if not source.is_dir(): raise ValueError('Quellordner existiert nicht')
+    if not source.is_dir(): raise ValueError(log_message('Source folder does not exist'))
     if source.resolve() == target or source.resolve() in target.parents or target in source.resolve().parents:
-        raise ValueError('Quell- und Zielordner dürfen nicht identisch oder ineinander verschachtelt sein')
-    if not target.is_dir(): raise ValueError('Zielordner existiert nicht')
+        raise ValueError(log_message('Source and target folders must not be identical or nested'))
+    if not target.is_dir(): raise ValueError(log_message('Target folder does not exist'))
     files = find_videos(source)
-    if not files: raise ValueError('Keine unterstützten Videodateien im Quellordner gefunden')
+    if not files: raise ValueError(log_message('No supported video files found in the source folder'))
     cfg_file = Path(__file__).with_name('Media-Buddy.json')
     config = json.loads(cfg_file.read_text(encoding='utf-8-sig'))
+    debug = debug_logging_enabled(config)
     configured_suffix(config)  # validate selected container
     recode = config['Recode']
     recode['VideoCodec'] = settings['video_codec']
@@ -55,12 +58,11 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
     def report(message, index=0, total=0):
         line = str(message)
         print('[WIZARD] ' + line, flush=True)
-        with log_file.open('a', encoding='utf-8') as handle:
-            handle.write(line + '\n')
-        notify('log', line, index, total)
+        append_log_line(log_file, line, debug)
+        notify('log', display_message(message), index, total)
     if not settings.get("_global_run"):
         start_run()
-    report(f'Start: {len(files)} Quelldatei(en); Quelle={source}; Ziel={target}')
+    report(log_message('Start: {v0} source file(s); Source={v1}; Target={v2}; Logging={v3}').format(v0=len(files), v1=source, v2=target, v3="DEBUG" if debug else "NORMAL"))
     with tempfile.TemporaryDirectory(prefix='media_buddy_wizard_') as temp:
         temporary_config = Path(temp) / 'config.json'
         temporary_config.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
@@ -73,32 +75,34 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
             try:
                 metadata = probe_json(tools, src)
                 videos = [s for s in metadata.get('streams', []) if s.get('codec_type') == 'video']
-                if not videos: raise ValueError('Keine Videospur')
+                if not videos: raise ValueError(log_message('No video stream'))
                 dst = output_path(target, relative, config, videos[0])
                 if dst.exists():
                     count['skipped'] += 1
-                    report(f'Übersprungen (Zieldatei existiert): {dst}', i, len(files))
+                    report(log_message('Skipped (target file exists): {v0}').format(v0=dst), i, len(files))
                     continue
                 v = videos[0]
                 key = profile(v)
                 bitrate = int(v.get('bit_rate') or metadata.get('format', {}).get('bit_rate') or 0) // 1000
                 threshold = int(settings['remux_thresholds_kbps'].get(key, 0))
-                report(f'Videoentscheidung: {v.get("width", "?")}x{v.get("height", "?")}, Codec={v.get("codec_name", "?")}, Klasse={key}, Bitrate={bitrate} kbit/s, Grenzwert={threshold} kbit/s, Ausgabe={dst.suffix}', i, len(files))
+                report(log_message('Video decision: {v0}x{v1}, Codec={v2}, Class={v3}, Bitrate={v4} kbit/s, Threshold={v5} kbit/s, Output={v6}').format(v0=v.get("width", "?"), v1=v.get("height", "?"), v2=v.get("codec_name", "?"), v3=key, v4=bitrate, v5=threshold, v6=dst.suffix), i, len(files))
                 # Zero is unconfigured: choose recode, never silently remux.
                 mode = wizard_video_mode(v.get('codec_name'), bitrate, threshold, config.get('VideoSettings', {}))
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 mission = make_mission(src, dst, video_mode=mode,
                                        audio_mode=('recode' if settings['normalize'] else 'copy'),
                                        quality_level=int(settings['quality'][key]))
-                report(f'Verarbeitung: {src} -> {dst}', i, len(files))
-                recode_file(src, dst, config_path=temporary_config, mission=mission,
+                report(log_message('Processing: {v0} -> {v1}').format(v0=src, v1=dst), i, len(files))
+                recode_result = recode_file(src, dst, config_path=temporary_config, mission=mission,
                             on_progress=lambda data: notify('progress', data, i, len(files)),
                             on_plan=lambda line: report(line, i, len(files)))
                 if immediate_requested():
-                    raise FFmpegCancelled('Sofortabbruch nach FFmpeg')
+                    raise FFmpegCancelled(log_message('Immediate stop after FFmpeg'))
                 count['processed'] += 1
+                report(log_message('Video processed successfully: {v0}').format(v0=dst), i, len(files))
                 processed_outputs.append(dst)
-                add_success(src, dst)
+                if not (recode_result or {}).get('retain_original'):
+                    add_success(src, dst)
                 # Artwork is generated exclusively beside the finished output.
                 # Preserve the source file date for the poster/NFO year fallback.
                 os.utime(dst, ns=(src.stat().st_atime_ns,src.stat().st_mtime_ns))
@@ -140,15 +144,15 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
                         count['tag_errors']+=1
                         report(f'[TAG ERROR] {dst}: {tag_exc}',i,len(files))
             except FFmpegCancelled:
-                report(f'Sofortabbruch bei {src}', i, len(files))
+                report(log_message('Immediate stop at {v0}').format(v0=src), i, len(files))
                 return {**count, 'aborted': True, 'log_file': str(log_file)}
             except Exception as exc:
                 if immediate_requested():
-                    report(f'Sofortabbruch bei {src}', i, len(files))
+                    report(log_message('Immediate stop at {v0}').format(v0=src), i, len(files))
                     return {**count, 'aborted': True, 'log_file': str(log_file)}
                 count['failed'] += 1
-                report(f'FEHLER bei {src}: {exc}', i, len(files))
+                report(log_message('ERROR at {v0}: {v1}').format(v0=src, v1=exc), i, len(files))
         if stop_requested() or immediate_requested():
             return {**count, 'aborted': True, 'log_file': str(log_file)}
-    report('Ergebnis: ' + json.dumps(count, ensure_ascii=False))
+    report(log_message('Result: ') + json.dumps(count, ensure_ascii=False))
     return {**count, 'aborted': False, 'log_file': str(log_file)}

@@ -48,45 +48,79 @@ def available_gui_languages():
         sorted(installed - {"de", "en"}))
 
 
+def install_qt_translation(app):
+    """Use Qt's matching standard-widget translations when installed.
+
+    The gettext catalog remains authoritative for Media-Buddy text. Native
+    system dialogs may still use the OS language. Missing optional Qt
+    catalogs must never prevent startup.
+    """
+    language = LANGUAGES.get("gui", "de")
+    if language == "en" or language not in available_gui_languages():
+        return False
+    try:
+        from PySide6.QtCore import QLibraryInfo, QTranslator
+        translator = QTranslator(app)
+        directory = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        for folder in (directory, str(ROOT / "qt_translations")):
+            if translator.load("qtbase_" + language, folder):
+                if app.installTranslator(translator):
+                    app._mb_qt_translator = translator
+                    return True
+    except (ImportError, AttributeError, RuntimeError, TypeError):
+        pass
+    return False
+
+
 # Persisted page identifiers are independent of display text.
 _NAVIGATION = {
-    'Assistenten': _('Wizards'),
-    'Bearbeitung': _('Processing'),
-    'Metadaten': _('Metadata'),
-    'Metadaten vorbereiten': _('Prepare metadata'),
-    'Nacharbeiten': _('Post-process'),
-    'Hilfsmittel': _('Tools'),
-    'Einstellungen': _('Settings'),
-    'Serien-Aufarbeitung': _('TV series processing'),
-    'Spielfilme-Aufarbeitung': _('Movie processing'),
-    'Musikvideo-Aufarbeitung': _('Music video processing'),
-    'Video-Aufarbeitung': _('Video processing'),
-    'Globale Aufarbeitung': _('Global processing'),
-    'Foto-Aufarbeitung': _('Photo processing'),
-    'Audio-Aufarbeitung': _('Audio processing'),
-    'Musik kodieren': _('Encode music'),
-    'Recode': _('Recode'),
-    'Remux': _('Remux'),
-    'Audio-Normalisieren': _('Normalize audio'),
-    'Videos zusammenfügen': _('Join videos'),
-    'Serien': _('TV series'),
-    'Spielfilme': _('Movies'),
-    'Musikvideos': _('Music videos'),
-    'Musik': _('Music'),
-    'Fotos': _('Photos'),
-    'Sonstige Videos': _('Other videos'),
-    'Videos-Test': _('Video test'),
-    'Werkzeuge': _('Tools'),
-    'Allgemein': _('General'),
-    'Video': _('Video'),
-    'Dateinamen': _('File names'),
-    'Audio': _('Audio'),
-    'Grafiken': _('Graphics'),
-    'Tools': _('Tools'),
+    'Assistenten': 'Wizards',
+    'Bearbeitung': 'Processing',
+    'Metadaten': 'Metadata',
+    'Metadaten vorbereiten': 'Prepare metadata',
+    'Nacharbeiten': 'Post-process',
+    'Hilfsmittel': 'Tools',
+    'Einstellungen': 'Settings',
+    'Serien-Aufarbeitung': 'TV series processing',
+    'Spielfilme-Aufarbeitung': 'Movie processing',
+    'Musikvideo-Aufarbeitung': 'Music video processing',
+    'Video-Aufarbeitung': 'Video processing',
+    'Globale Aufarbeitung': 'Global processing',
+    'Foto-Aufarbeitung': 'Photo processing',
+    'Audio-Aufarbeitung': 'Audio processing',
+    'Musik kodieren': 'Encode music',
+    'Musik-Assistent': 'Music wizard',
+    'Video-Qualitätstest': 'Video quality test',
+    'Recode': 'Recode',
+    'Remux': 'Remux',
+    'Audio-Normalisieren': 'Normalize audio',
+    'Videos zusammenfügen': 'Join videos',
+    'Serien': 'TV series',
+    'Spielfilme': 'Movies',
+    'Musikvideos': 'Music videos',
+    'Musik': 'Music',
+    'Fotos': 'Photos',
+    'Sonstige Videos': 'Other videos',
+    'Videos-Test': 'Video test',
+    'Multi-Episoden-NFO konvertieren': 'Convert multi-episode NFOs',
+    'MKV-Inhalte extrahieren': 'Extract MKV contents',
+    'Verwaiste NFO suchen': 'Find orphaned NFO files',
+    'Werkzeuge': 'Tools',
+    'Allgemein': 'General',
+    'Video': 'Video',
+    'Dateinamen': 'File names',
+    'Audio': 'Audio',
+    'Grafiken': 'Graphics',
+    'Tools': 'Tools',
+    'Integration': 'Integration',
 }
 
 
 def navigation_label(key):
+    return _(_NAVIGATION[key]) if key in _NAVIGATION else key
+
+
+def english_navigation_label(key):
     return _NAVIGATION.get(key, key)
 
 

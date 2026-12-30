@@ -181,7 +181,7 @@ class MusicScraperPage(QWidget):
         self._update_status_times()
 
     def append_line(self,line):
-        activity_event('Musik: ' + line, 'ERROR' if line.startswith('[ERROR]') else 'WARN' if line.startswith('[WARN]') else 'INFO')
+        activity_event('Music: ' + line, 'ERROR' if line.startswith('[ERROR]') else 'WARN' if line.startswith('[WARN]') else 'INFO')
         if line.startswith(('[TRACK]', '[ALBUM]', '[SINGLES]', '[TAGS]', '[MUSIC ART] Combined artist NFO checked:', '[WARN]', '[ERROR]')):
             self.stage.setText(line)
             self._scraper_status_message = line[:120]
@@ -194,7 +194,7 @@ class MusicScraperPage(QWidget):
             QMessageBox.warning(self,_('Invalid folder'),_('Choose an existing music folder.'))
             return
         self.save()
-        activity_event('Musik-Metadaten gestartet: ' + str(source))
+        activity_event('Music metadata started: ' + str(source))
         self.progress.setRange(0,0)
         self.current_progress.setRange(0,0)
         self.stage.setText(_('Starting scraper…'))
@@ -258,7 +258,7 @@ class MusicScraperPage(QWidget):
         self.current_progress.setRange(0,1)
         self.current_progress.setValue(1 if code == 0 else 0)
         self.stage.setText(_('Processing finished (exit code: {code})').format(code=code))
-        activity_event('Musik: ' + self.stage.text(), 'ERROR' if code else 'INFO')
+        activity_event(f'Music: Processing finished (exit code: {code})', 'ERROR' if code else 'INFO')
         action=self.end_action.currentData() if code==0 and not self.stopped else 'none'
         self.end_action.setCurrentIndex(0)
         # Match other metadata pages: return automatically when processing ends.

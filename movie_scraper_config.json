@@ -36,6 +36,6 @@
     "Artwork": false,
     "Chapters": false
   },
-  "Movieset_Artwork": "",
+  "Movieset_Artwork": "//server/d/Kodi/Kodi-Data/Movieset_Artwork",
   "Download_Movieset_Images": true
 }

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,QLabe
 from collapsible_settings import CollapsibleSettings
 from activity_log import event as activity_event
 import metadata_runtime_ui as runtime_ui
-from gui_i18n import _, navigation_label
+from gui_i18n import _, navigation_label, english_navigation_label
 from config_manager import ConfigManager
 
 ROOT=Path(__file__).resolve().parent
@@ -233,7 +233,7 @@ class MetadataPage(QWidget):
         self._running=True
         runtime_ui.started(self, folder)
         self.status.setText(_('Processing …'))
-        activity_event(f"{self.kind}: Metadatenbearbeitung gestartet; Ordner={folder}")
+        activity_event(f"{english_navigation_label(self.kind)}: Metadata processing started; Folder={folder}")
         self.worker=ScraperWorker(self.kind,folder,self.overrides())
         self.worker.message.connect(self.on_message)
         self.worker.progress.connect(lambda event:runtime_ui.update(self,event))
@@ -255,7 +255,7 @@ class MetadataPage(QWidget):
             runtime_ui._update_status(self)
             self.stop.setEnabled(False)
             self.runtime_stop.setEnabled(False)
-            activity_event(f"{self.kind}: Metadaten-Abbruch angefordert","WARN")
+            activity_event(f"{english_navigation_label(self.kind)}: Metadata stop requested","WARN")
     def request_immediate_stop(self):
         if not self.worker: return
         answer=QMessageBox.question(self,_('Stop immediately'),
@@ -270,9 +270,9 @@ class MetadataPage(QWidget):
         runtime_ui._update_status(self)
 
     def done(self,code,stopped):
-        status="abgebrochen" if stopped else "erfolgreich beendet" if code==0 else f"mit Fehler beendet (RC={code})"
+        status="cancelled" if stopped else "completed successfully" if code==0 else f"completed with error (RC={code})"
         self.status.setText((_('Stopped') if stopped else _('Completed successfully')) if code == 0 or stopped else _('Finished with error (RC={code})').format(code=code))
-        activity_event(f"{self.kind}: Metadatenbearbeitung {status}",
+        activity_event(f"{english_navigation_label(self.kind)}: Metadata processing {status}",
                        "WARN" if stopped or code else "INFO")
         self.start.setEnabled(True);self.stop.setEnabled(False);self.stop_now.setEnabled(False)
         self._running=False

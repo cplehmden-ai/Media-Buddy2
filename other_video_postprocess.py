@@ -12,6 +12,7 @@ import subprocess
 import threading
 import tempfile
 import xml.etree.ElementTree as ET
+import nfo_reader
 from pathlib import Path
 from PySide6.QtCore import Qt, QSettings, QUrl, QEvent, QTimer, QThread, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap, QPainter, QImageReader
@@ -168,6 +169,7 @@ class ArtPicker(QDialog):
         super().__init__(parent);self.video=video;self.kind=kind;self.work=tempfile.TemporaryDirectory(prefix='mb162_picker_')
         self.shots=[None]*16;self.checks=[];self.meta=None;self._ready_count=0
         self._poster_count = 1
+        self._portrait = False
         self._closing = False
         self._cleaned = False
         self.setWindowTitle(_('Select frames for {artwork}').format(artwork=_('Poster') if kind=='poster' else _('Fanart')))
@@ -203,7 +205,7 @@ class ArtPicker(QDialog):
             self.fore2.setCurrentIndex(1)
             controls.addWidget(QLabel(_('Foreground 1:')));controls.addWidget(self.fore1)
             controls.addWidget(QLabel(_('Foreground 2:')));controls.addWidget(self.fore2)
-            self.fore1.currentIndexChanged.connect(self._poster_controls)
+            self.fore2.setEnabled(False)
             for check in self.checks:check.hide()
         else:
             controls.addWidget(QLabel(_('Collage: select none or 2–6 images')),1)
@@ -217,13 +219,6 @@ class ArtPicker(QDialog):
         self._worker.frame_ready.connect(self._on_frame)
         self._worker.extraction_error.connect(self._on_extraction_error)
         QTimer.singleShot(0, self._worker.start)
-    def _poster_controls(self):
-        if self.kind != 'poster':
-            return
-        # Portrait video always needs two pictures. Landscape videos follow
-        # the setting from Metadaten -> Sonstige Videos, not the combo values.
-        self.fore2.setEnabled(self._poster_count == 2)
-
     def _arrange_previews(self, portrait):
         """Keep all 16 previews in a compact 4x4 or 8x2 layout."""
         columns = 8 if portrait else 4
@@ -247,8 +242,15 @@ class ArtPicker(QDialog):
                 configured_count = int(configured) + 1
             except (TypeError, ValueError):
                 configured_count = 1
+            self._portrait = portrait
             self._poster_count = 2 if portrait else max(1, min(2, configured_count))
-            self._poster_controls()
+            self.fore2.clear()
+            if not portrait:
+                self.fore2.addItem(_('No image'), -1)
+            for i in range(16):
+                self.fore2.addItem(_('Frame #{number:02d}').format(number=i+1), i)
+            self.fore2.setCurrentIndex(self.fore2.findData(1 if self._poster_count == 2 else -1))
+            self.fore2.setEnabled(True)
 
     def _on_frame(self, index, filename):
         if self._closing:
@@ -284,8 +286,10 @@ class ArtPicker(QDialog):
                 if self.kind=='poster':
                     portrait=self.meta['height']>self.meta['width']
                     indices=[self.fore1.currentIndex()]
-                    if self._poster_count == 2:
-                        indices.append(self.fore2.currentIndex());options['poster_count']=2
+                    second = self.fore2.currentData()
+                    if second is not None and second >= 0:
+                        indices.append(second)
+                    options['poster_count'] = len(indices)
                     if len(set(indices))!=len(indices):
                         QMessageBox.warning(self,_('Poster'),_('Please select different foreground images.'));return
                     ordered=[self.shots[i] for i in indices]+[self.shots[self.background.currentIndex()]]
@@ -297,8 +301,8 @@ class ArtPicker(QDialog):
                     bg=self.shots[self.background.currentIndex()]
                     if not chosen:
                         # Unblurred single still, proportional downscale to 1920x1080.
-                        from other_video_scraper import magick
-                        magick(bg,'-auto-orient','-resize','1920x1080>','-quality','91',target)
+                        from artwork_cv import single_still
+                        single_still(bg,target)
                     else:
                         options['fanart_count']=len(chosen)
                         fanart([self.shots[i] for i in chosen]+[bg],target,work,options,self.meta)
@@ -460,7 +464,7 @@ class OtherVideoPostprocess(QWidget):
             self.loading=True;self.video_list.setCurrentRow(self.videos.index(self.current));self.loading=False;return
         self.current=self.videos[index] if 0<=index<len(self.videos) else None;self.tree=None
         if self.current:
-            try:self.tree=ET.parse(self.current.with_suffix('.nfo'),parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+            try:self.tree=nfo_reader.parse(self.current.with_suffix('.nfo'),preserve_comments=True)
             except (OSError,ET.ParseError) as exc:QMessageBox.warning(self,'NFO',str(exc))
         root=self.tree.getroot() if self.tree is not None else None
         for key,field in self.inputs.items():field.setText((root.findtext(key) or '') if root is not None else '')

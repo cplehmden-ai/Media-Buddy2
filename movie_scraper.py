@@ -10,6 +10,7 @@ import sys
 from ffmpeg_manager import discover, FFmpegError
 import fnmatch
 import xml.etree.ElementTree as ET
+import nfo_reader
 from pathlib import Path
 import requests
 import os
@@ -260,18 +261,8 @@ def movie_nfo(movie, collection=None):
 
 
 def read_movie_nfo_tolerant(nfo: Path) -> ET.ElementTree:
-    """Read legacy NFOs with bare ampersands without rewriting existing files."""
-    try:
-        return ET.parse(nfo)
-    except ET.ParseError as first_error:
-        original = nfo.read_text(encoding='utf-8-sig')
-        repaired = re.sub(
-            r"&(?!#(?:[0-9]+|[xX][0-9A-Fa-f]+);|[A-Za-z_][A-Za-z0-9_.:-]*;)",
-            "&amp;", original,
-        )
-        root = ET.fromstring(repaired)
-        print(f"[WARN] movie NFO has invalid XML ({first_error}); bare '&' repaired in memory")
-        return ET.ElementTree(root)
+    """Read classic NFO syntax without rewriting the existing file."""
+    return nfo_reader.parse(nfo)
 
 
 def movie_ids_from_nfo(tree):
@@ -383,12 +374,36 @@ def target_movie_parts(nfo_root, pattern, replacement):
     return result
 
 
-def rename_movie(video, nfo, root, nfo_root, pattern, replacement):
+def has_movie_folder_suffix(parent, root, components):
+    """Recognize the naming-pattern folders even below arbitrary user folders."""
+    relative = parent.relative_to(root).parts
+    return bool(components and len(relative) >= len(components) and
+                tuple(p.casefold() for p in relative[-len(components):]) ==
+                tuple(p.casefold() for p in components))
+
+
+def rename_movie(video, nfo, root, nfo_root, pattern, replacement, previous_nfo=None):
     parts = target_movie_parts(nfo_root, pattern, replacement)
-    # Directory-producing patterns are anchored to the scan root, not the
-    # current video directory: repeated runs must be idempotent.
-    # Never replace another movie, or silently suffix the user-defined title.
-    target_dir = root.joinpath(*parts[:-1]) if len(parts) > 1 else video.parent
+    # A new film folder belongs next to the original video, not at the scan
+    # root. If this path already ends in our naming pattern, a repeated
+    # scrape must not append the same generated components again.
+    target_dir = video.parent
+    if len(parts) > 1:
+        generated = has_movie_folder_suffix(video.parent, root, parts[:-1])
+        if not generated and previous_nfo is not None and video.parent==root:
+            generated = video.parent.name.casefold()==parts[-2].casefold()
+        if not generated and previous_nfo is not None:
+            try:
+                old_parts = target_movie_parts(previous_nfo, pattern, replacement)
+                generated = has_movie_folder_suffix(video.parent, root, old_parts[:-1])
+            except (ValueError, ConfigError):
+                pass
+        # A previously identified private film folder (including old naming
+        # schemes) should not be nested again just because its title changed.
+        if not generated and previous_nfo is not None and video.parent != root:
+            generated = video.parent.name.casefold() == video.stem.casefold()
+        if not generated:
+            target_dir = video.parent.joinpath(*parts[:-1])
     destination = target_dir / (parts[-1] + video.suffix)
     destination_nfo = target_dir / (parts[-1] + '.nfo')
     if destination == video and destination_nfo == nfo:
@@ -934,7 +949,8 @@ def main(args, *, videos_override=None, wizard_overrides=None, completed_paths=N
                 final_path = path
                 if rename_enabled:
                     renamed_path, renamed_nfo, changed = rename_movie(
-                        path, target, root, tree.getroot(), rename_pattern, replacement)
+                        path, target, root, tree.getroot(), rename_pattern, replacement,
+                        existing_tree.getroot() if existing_tree is not None else None)
                     final_path = renamed_path
                     if changed:
                         print(f'RENAME {path} -> {renamed_path} | NFO -> {renamed_nfo.name}')

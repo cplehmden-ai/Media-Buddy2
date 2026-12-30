@@ -1,8 +1,36 @@
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-*.log
-*.zip
+# Private API credentials and Nuitka build intermediates
 api_key_vault.py
+api_key_vault.build/
+api_key_vault.dist/
 vault_build/
+__pycache__/
+
+# Local media-source bindings and recognition paths
+resource_groups.json
+
+media_source_catalog.json
+
+# Local/private vault and build products
+mb_core.py
+mb_core*.pyd
+mb_core*.so
+api_key_vault*.pyd
+api_key_vault*.so
+*.pyc
+.env
+.env.*
+!.env.example
+
+# Local runtime configuration and logs
+/Media-Buddy.json
+/gui_language_settings.json
+/wizard_gui_settings.json
+/PhotoLab.json
+/video_scraper_config.json
+/last_processed_originals.json
+/musicbrainz_artist_mbids.json
+/Log/
+*.log
+
+# Large separately installed AI models
+*.onnx

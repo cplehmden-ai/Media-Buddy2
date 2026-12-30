@@ -78,9 +78,10 @@ def _capture(cmd, *, timeout=None, stage=None):
     # Separate file handles avoid blocking reads and Windows pipe-reader timeouts.
     with tempfile.TemporaryDirectory(prefix='mb-hdr-progress-') as scratch:
         capture = Path(scratch)/'output.txt'
-        with capture.open('wb') as writer, capture.open('rb') as reader:
+        diagnostics = Path(scratch)/'stderr.txt'
+        with capture.open('wb') as writer, capture.open('rb') as reader, diagnostics.open('wb') as err:
             with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=writer,
-                                  stderr=subprocess.STDOUT) as proc:
+                                  stderr=err if name=='ffprobe' else subprocess.STDOUT) as proc:
                 try:
                     while True:
                         check_cancel()
@@ -111,7 +112,8 @@ def _capture(cmd, *, timeout=None, stage=None):
                     check_cancel()
                     reader.seek(0)
                     output = reader.read().decode('utf-8', errors='replace')
-                    return subprocess.CompletedProcess(cmd, proc.returncode, output)
+                    errors = diagnostics.read_text(encoding='utf-8',errors='replace') if name=='ffprobe' else ''
+                    return subprocess.CompletedProcess(cmd, proc.returncode, output, errors)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
@@ -133,7 +135,12 @@ def _run(*cmd):
     name=Path(str(cmd[0])).stem.lower()
     action=next((str(v) for v in cmd[1:] if str(v) in ('extract-rpu','inject-rpu','extract','inject')), '')
     _log(f'[HDR timing] {name} {action}: {duration:.2f} s (exit={p.returncode})', flush=True)
-    if p.returncode: raise HDRPipelineError('Command failed ('+str(p.returncode)+'): '+subprocess.list2cmdline([str(v) for v in cmd])+'\n'+p.stdout[-3000:])
+    if name=='mkvmerge' and p.returncode==1:
+        _log('[HDR WARNING] mkvmerge completed with warnings; output will be independently verified: '+p.stdout[-2000:],flush=True)
+        return p.stdout
+    if p.returncode: raise HDRPipelineError('Command failed ('+str(p.returncode)+'): '+subprocess.list2cmdline([str(v) for v in cmd])+'\n'+(p.stderr or p.stdout)[-3000:])
+    if name=='ffprobe' and p.stderr and p.stderr.strip():
+        raise HDRPipelineError('ffprobe reported errors: '+p.stderr[-3000:])
     return p.stdout
 
 def _hash(p):
@@ -189,12 +196,18 @@ def _preflight_p7_alignment(info: dict, ffprobe: Path, root: Path) -> None:
     also caches the expensive source PTS scan for the final verification.
     """
     rpu_count = _rpu_frame_count(root, info['rpu'])
-    pts, method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'P7 source', expected_count=rpu_count)
+    info['timing_warnings']=[]
+    pts, method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'P7 source',
+        expected_count=rpu_count, duplicate_policy='repair', warnings=info['timing_warnings'])
     info['source_pts_method'] = method
     info['source_pts'] = pts
     info['source_rpu_count'] = rpu_count
     delta = len(pts) - rpu_count
     _log(f'[HDR preflight] P7 source timing entries={len(pts)}, converted RPU entries={rpu_count}, delta={delta:+d}', flush=True)
+    if len(pts) > 1:
+        min_step = min(b - a for a, b in zip(pts, pts[1:]))
+        _log(f'[HDR P7 timing] Source minimum PTS interval={min_step*1000:.3f} ms; '
+             f'first={pts[0]:.6f} s; last={pts[-1]:.6f} s', flush=True)
     if delta:
         # A small numeric difference is not sufficient: require an isolated
         # suffix gap in the source HEVC NAL order (95H analysis).
@@ -269,39 +282,59 @@ def inspect(source: Path, video: dict, ffmpeg: Path, ffprobe: Path, root: Path, 
             scene=_scene(hdr)
             if scene:
                 info['hdr10plus']=True;info['hdr_json']=hdr
-        elif dv:
-            # DV-only is fine, but HDR10+ must not be falsely assumed.
-            pass
+                _log(f'[HDR preflight] HDR10+ entries={len(scene)}',flush=True)
+        else:
+            _log(f'[HDR preflight] No HDR10+ metadata extracted (exit={proc.returncode}): {proc.stdout[-600:]}',flush=True)
     return info
 
 
 def _frame_timestamps(ffprobe, path: Path) -> list[float]:
     """Decoded presentation timestamps, in display order (seconds)."""
-    # Test 222: explicitly enable decoder threading, keeping the full 95J
-    # decoded-frame validation and its original JSON parser unchanged.
+    # Frame timestamps only; do not dump huge per-frame Dolby Vision side data.
     threads = min(16, max(1, os.cpu_count() or 1))
     cmd = [str(v) for v in (ffprobe, '-v', 'error', '-threads', threads,
                            '-select_streams', 'v:0', '-show_frames', '-show_entries',
-                           'frame=best_effort_timestamp_time', '-of', 'json', path)]
+                           'frame=best_effort_timestamp_time:frame_side_data_list=', '-of', 'json', path)]
     start = time.perf_counter()
     _log(f'[HDR 222] Frame scan started: {path.name}, decoder threads={threads}', flush=True)
     proc = _capture(cmd, stage="HDR: Decoding video frames")
     output = proc.stdout
-    if proc.returncode:
-        raise HDRPipelineError(f'Frame scan failed ({proc.returncode}): {output[-3000:]}')
+    if proc.returncode or (proc.stderr and proc.stderr.strip()):
+        raise HDRPipelineError(f'Frame scan failed ({proc.returncode}): {(proc.stderr or output)[-3000:]}')
     _log(f'[HDR 222] Frame scan finished: {path.name}, {time.perf_counter()-start:.2f} s', flush=True)
-    data = json.loads(output)
+    try:
+        data = json.loads(output)
+    except ValueError as exc:
+        raise HDRPipelineError(f'Frame scan returned invalid JSON: {path.name}: {output[-1000:]}') from exc
+    frames = data.get('frames', [])
     values = []
-    for frame in data.get('frames', []):
+    for index, frame in enumerate(frames):
         ts = frame.get('best_effort_timestamp_time')
-        if ts is None or ts == 'N/A':
-            raise HDRPipelineError('Missing frame PTS; cannot safely preserve VFR')
-        values.append(float(ts))
-    if not values or any(b <= a for a, b in zip(values, values[1:])):
-        raise HDRPipelineError('Invalid/nonmonotonic frame PTS')
+        try:
+            value = float(ts)
+        except (TypeError, ValueError):
+            raise HDRPipelineError(f'Missing/invalid frame PTS: {path.name}; '
+                                   f'frame={index+1}/{len(frames)}; value={ts!r}') from None
+        if not math.isfinite(value):
+            raise HDRPipelineError(f'Nonfinite frame PTS: {path.name}; frame={index+1}/{len(frames)}')
+        values.append(value)
+    _validate_pts(values, path, 'frame')
     return values
 
-def _packet_timestamps(ffprobe, path: Path) -> list[float]:
+def _validate_pts(values: list[float], path: Path, label: str) -> None:
+    """Strictly increasing presentation times; report the actual first fault."""
+    if not values:
+        raise HDRPipelineError(f'No {label} PTS: {path.name}')
+    faults = [(i, a, b) for i, (a, b) in enumerate(zip(values, values[1:]), 1) if b <= a]
+    if faults:
+        index, before, after = faults[0]
+        raise HDRPipelineError(
+            f'Invalid/nonmonotonic {label} PTS: {path.name}; entries={len(values)}; '
+            f'non-increasing pairs={len(faults)}; first pair={index}/{index+1}; '
+            f'PTS={before:.6f}/{after:.6f} s')
+
+
+def _packet_timestamps(ffprobe, path: Path, *, strict=True) -> list[float]:
     """Fast path: presentation timestamps from video packets, without decoding.
 
     Matroska/HEVC normally carries one access unit per packet. Reject
@@ -324,18 +357,160 @@ def _packet_timestamps(ffprobe, path: Path) -> list[float]:
             raise HDRPipelineError("Nonfinite packet PTS")
         values.append(value)
     values.sort()
-    if any(b <= a for a, b in zip(values, values[1:])):
-        raise HDRPipelineError('Duplicate/nonmonotonic packet PTS')
+    if strict:_validate_pts(values, path, 'packet')
     return values
 
 
-def _timestamps_fast_or_decode(ffprobe, path: Path, label: str, expected_count: int | None = None) -> tuple[list[float], str]:
-    """Use packet PTS when valid, otherwise retain the 95J decoded-frame path."""
+# A local 20 ms correction is smaller than one ordinary 24 fps picture interval.
+# This is a timing tolerance, not permission to add/drop frames or change RPUs.
+MAX_LOCAL_PTS_SHIFT_MS=20.0
+
+
+def duplicate_pts_groups(values):
+    """Report each group and the available surrounding time, even on failure."""
+    groups=[]
+    i=0
+    while i<len(values)-1:
+        if values[i+1]!=values[i]:
+            i+=1
+            continue
+        j=i+1
+        while j+1<len(values) and values[j+1]==values[i]:j+=1
+        groups.append({'first_frame':i+1,'last_frame':j+1,'timestamp':values[i],
+                       'previous_gap_ms':round((values[i]-values[i-1])*1000,3) if i else None,
+                       'next_gap_ms':round((values[j+1]-values[j])*1000,3) if j+1<len(values) else None})
+        i=j+1
+    return groups
+
+
+def _separate_close_pts(values, max_shift_ms):
+    """Bounded fallback if a tied group cannot fit between fixed neighbours.
+
+    Use integer microseconds and preserve the original first/last PTS. Impose
+    1 ms for ties, and do not demand greater separation than an existing
+    positive interval. Move neighbouring pictures only when strictly necessary.
+    """
+    us=[round(t*1_000_000) for t in values]
+    bound=round(max_shift_ms*1000)
+    steps=[min(1000,b-a) if b>a else 1000 for a,b in zip(us,us[1:])]
+    latest=[0]*len(us)
+    latest[-1]=us[-1]
+    for i in range(len(us)-2,-1,-1):
+        latest[i]=min(us[i]+bound,latest[i+1]-steps[i])
+        if latest[i]<us[i]-bound:
+            raise HDRPipelineError(f'Cannot separate nearby PTS within {max_shift_ms:g} ms at frame {i+1}')
+    if latest[0]<us[0]:
+        raise HDRPipelineError('Cannot separate PTS without changing the first timestamp')
+    corrected=[us[0]]
+    for i in range(1,len(us)):
+        chosen=max(min(us[i],latest[i]),corrected[-1]+steps[i-1])
+        if chosen>latest[i] or abs(chosen-us[i])>bound:
+            raise HDRPipelineError(f'Cannot separate nearby PTS within {max_shift_ms:g} ms at frame {i+1}')
+        corrected.append(chosen)
+    if corrected[-1]!=us[-1]:
+        raise HDRPipelineError('Cannot separate PTS without changing the last timestamp')
+    return [original if new==old else new/1_000_000 for original,old,new in zip(values,us,corrected)]
+
+
+def repair_duplicate_pts(values, *, expected_count):
+    """Bounded local separation of sparse tied display timestamps.
+
+    Preserve picture count, first/last PTS and unrelated PTS. Split *any*
+    group that fits the timing tolerance; group length alone is not a fault.
+    If squeezed between neighbours, permit a minimal local spillover.
+    Requires an independent expected picture/RPU count in the real pipeline.
+    """
+    if expected_count is None or len(values)!=expected_count or not values:
+        raise HDRPipelineError('Duplicate PTS repair requires matching picture/metadata counts')
+    if any(not math.isfinite(t) for t in values) or any(b<a for a,b in zip(values,values[1:])):
+        raise HDRPipelineError('Invalid or decreasing PTS; not eligible for local duplicate repair')
+    groups=duplicate_pts_groups(values)
+    ties=sum(g['last_frame']-g['first_frame'] for g in groups)
+    if not ties:return list(values), {'pairs':0,'groups':0,'max_shift_ms':0.0,'locations':[],'adjustments':[]}
+    limit=max(2,min(1000,len(values)//1000))
+    if ties>limit or values[0]==values[-1]:
+        raise HDRPipelineError(f'Too many duplicate PTS for local repair: {ties} (limit {limit})')
+    repaired=list(values)
+    epsilon=1e-8
+    for group in groups:
+        i,j=group['first_frame']-1,group['last_frame']-1
+        n=j-i+1
+        t=values[i]
+        # Centre longer groups to minimize the maximum local shift; for
+        # two tied frames prefer moving the later one forward by 1 ms.
+        options=sorted(range(n),key=lambda before:(max(before,n-1-before),before))
+        for before in options:
+            if max(before,n-1-before)>MAX_LOCAL_PTS_SHIFT_MS:continue
+            trial=[t+(k-before)*.001 for k in range(n)]
+            if i==0 and before!=0:continue
+            if j==len(values)-1 and before!=n-1:continue
+            if i and trial[0]-repaired[i-1]<.001-epsilon:continue
+            if j+1<len(values) and values[j+1]-trial[-1]<.001-epsilon:continue
+            repaired[i:j+1]=trial
+            break
+        else:
+            # Try bounded adjustment of the immediate surroundings too.
+            repaired=_separate_close_pts(values,MAX_LOCAL_PTS_SHIFT_MS)
+            break
+    _validate_pts(repaired,Path('corrected timeline'),'frame')
+    grouped=set()
+    details=[]
+    for group in groups:
+        i,j=group['first_frame']-1,group['last_frame']-1
+        grouped.update(range(i,j+1))
+        details.append({**group,'corrected_ms':[round((repaired[k]-values[k])*1000,3) for k in range(i,j+1)]})
+    adjustments=[{'frame':i+1,'shift_ms':round((b-a)*1000,6)}
+                 for i,(a,b) in enumerate(zip(values,repaired)) if abs(a-b)>1e-9]
+    neighbors=sum(a['frame']-1 not in grouped for a in adjustments)
+    max_shift=max((abs(a['shift_ms']) for a in adjustments),default=0.0)
+    if max_shift>MAX_LOCAL_PTS_SHIFT_MS+1e-6 or neighbors>max(8,4*ties):
+        raise HDRPipelineError('Duplicate PTS repair would require excessive timing changes')
+    return repaired,{'pairs':ties,'groups':len(details),'max_shift_ms':round(max_shift,3),
+                     'locations':details,'adjustments':adjustments,
+                     'neighboring_frames_adjusted':neighbors}
+
+
+def _timestamps_fast_or_decode(ffprobe, path: Path, label: str, expected_count: int | None = None,
+                               *, duplicate_policy=None, warnings=None, allow_count_mismatch=False) -> tuple[list[float], str]:
+    """Fast count-checked packet path; bounded duplicate tolerance only when requested."""
     try:
         _log(f"[HDR 223] {label}: packet scan started", flush=True)
-        pts = _packet_timestamps(ffprobe, path)
+        pts = _packet_timestamps(ffprobe, path, strict=False)
         if expected_count is not None and len(pts) != expected_count:
+            if allow_count_mismatch:
+                _log(f'[HDR WARNING] {label}: {len(pts)} packets instead of {expected_count}; using completed encode for best-effort HDR finishing, without another full decode.',flush=True)
+                return pts,'packet-count-warning'
             raise HDRPipelineError(f"Packet count {len(pts)} differs from expected {expected_count}")
+        if any(b<=a for a,b in zip(pts,pts[1:])):
+            if duplicate_policy not in ('repair','keep'):
+                _validate_pts(pts,path,'packet')
+            if duplicate_policy=='repair':
+                corrected,detail=repair_duplicate_pts(pts,expected_count=expected_count)
+                message=f"locally corrected; maximum local correction={detail['max_shift_ms']:.3f} ms"
+            else:
+                # The staged and rebuilt timeline is measured, not changed.
+                # It need not itself qualify for a second local repair, since
+                # we restore the source timeline and independently check it.
+                groups=duplicate_pts_groups(pts)
+                pairs=sum(group['last_frame']-group['first_frame'] for group in groups)
+                if expected_count is None or pairs>max(2,min(1000,len(pts)//1000)) or pts[0]==pts[-1]:
+                    raise HDRPipelineError('Too many duplicate PTS for independent packet timing verification')
+                detail={'pairs':pairs,'groups':len(groups),'locations':groups}
+                corrected=pts
+                message='accepted for independent timeline verification'
+            note={'stage':label,'action':duplicate_policy,**detail}
+            if warnings is not None:warnings.append(note)
+            _log(f"[HDR WARNING] {label}: {detail['pairs']} duplicate PTS pairs in {len(pts)} packets; "
+                 f"{message}; first={detail['locations'][0]}",flush=True)
+            if duplicate_policy=='repair':
+                for group in detail['locations']:
+                    _log(f'[HDR PTS correction] {group}',flush=True)
+                grouped_frames={i for group in detail['locations']
+                                for i in range(group['first_frame'],group['last_frame']+1)}
+                for adj in detail['adjustments']:
+                    if adj['frame'] not in grouped_frames:
+                        _log(f'[HDR PTS correction] Neighbour: {adj}',flush=True)
+            return (corrected,'packet-repaired') if duplicate_policy=='repair' else (pts,'packet-warning')
         _log(f'[HDR 223] {label}: fast packet PTS, entries={len(pts)}', flush=True)
         return pts, 'packet'
     except (HDRPipelineError, ValueError, KeyError, TypeError) as exc:
@@ -349,6 +524,197 @@ def _timestamps_v2(path: Path, timestamps: list[float]) -> None:
     path.write_text('# timestamp format v2\n' + ''.join(
         f'{(t-zero)*1000:.6f}\n' for t in timestamps), encoding='ascii')
 
+def _hdr_warning(warnings,stage,message):
+    warnings.append({'stage':stage,'action':'review_required','message':str(message)})
+    _log(f'[HDR WARNING] {stage}: {message}',flush=True)
+
+
+def _require_output(path):
+    if not path.is_file() or path.stat().st_size==0:
+        raise HDRPipelineError(f'Tool did not produce a nonempty output: {path.name}')
+
+
+def _inject_all_metadata(encoded,info,root,work,warnings):
+    """Try both metadata types independently. Never use a partial tool output."""
+    current=encoded
+    failures=[]
+    jobs=[]
+    if info.get('dolby_vision'):
+        jobs.append(('Dolby Vision','dovi_tool','inject-rpu',info.get('rpu'),'--rpu-in',work/'with_dv.hevc'))
+    if info.get('hdr10plus'):
+        jobs.append(('HDR10+','hdr10plus_tool','inject',info.get('hdr_json'),'-j',work/'with_hdr10plus.hevc'))
+    for label,tool,command,metadata,flag,target in jobs:
+        try:
+            if metadata is None or not Path(metadata).is_file():
+                raise HDRPipelineError('Original metadata is unavailable')
+            target.unlink(missing_ok=True)
+            _run(_tool(root,tool),command,'-i',current,flag,metadata,'-o',target)
+            _require_output(target)
+        except FFmpegCancelled:
+            raise
+        except (HDRPipelineError,OSError,ValueError,TypeError) as exc:
+            failures.append(label)
+            _hdr_warning(warnings,label+' injection',f'{exc}; trying any remaining HDR metadata.')
+        else:
+            current=target
+            _log(f'[HDR] {label} injection completed.',flush=True)
+    return current,failures
+
+
+def finish_hdr_best_effort(staged_mkv,info,ffmpeg,ffprobe,root,work, *,
+                           encoded=None,staged_pts=None,source_count=None,reason=None):
+    """Finish an already encoded video with original metadata, despite a timing/count warning.
+
+    Preserve the staged timeline, NOT a mismatching source timestamp list.
+    Use the tools' own injection behavior; do not claim correct frame/RPU
+    association or invent missing pictures. Return a mux candidate and report.
+    The caller may publish only when all requested metadata is confirmed present.
+    """
+    staged_mkv=Path(staged_mkv)
+    warnings=info.setdefault('timing_warnings',[])
+    _hdr_warning(warnings,'best-effort finishing',reason or 'Manual recovery requested; original frame-to-metadata alignment is unverified.')
+    if encoded is None:
+        encoded=work/'encoded.hevc'
+        _run(ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-i',staged_mkv,'-map','0:v:0','-c:v','copy','-bsf:v','hevc_mp4toannexb','-f','hevc',encoded)
+        _require_output(encoded)
+    if staged_pts is None:
+        try:
+            staged_pts=_packet_timestamps(ffprobe,staged_mkv,strict=False)
+        except FFmpegCancelled:
+            raise
+        except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as exc:
+            # Frame decoding is a fallback only for missing packet timestamps,
+            # never merely because the source and encoder counts differ.
+            _hdr_warning(warnings,'staged packet timing',str(exc))
+            try:
+                staged_pts=_frame_timestamps(ffprobe,staged_mkv)
+            except FFmpegCancelled:
+                raise
+            except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as frame_exc:
+                _hdr_warning(warnings,'staged frame timing',str(frame_exc))
+                staged_pts=None
+    staged_count=len(staged_pts) if staged_pts is not None else None
+    target_pts=staged_pts
+    timing_args=[]
+    if staged_pts:
+        try:
+            target_pts,detail=repair_duplicate_pts(staged_pts,expected_count=staged_count)
+            if detail['pairs']:
+                _hdr_warning(warnings,'staged timing',f"{detail['pairs']} duplicate pairs locally separated; maximum shift {detail['max_shift_ms']:.3f} ms.")
+        except HDRPipelineError as exc:
+            _hdr_warning(warnings,'staged timing',f'{exc}; retaining existing timestamps rather than making large changes.')
+        timestamps_file=work/'video_timestamps.txt'
+        _timestamps_v2(timestamps_file,target_pts)
+        timing_args=['--timestamps',f'0:{timestamps_file}']
+    else:
+        _hdr_warning(warnings,'mux timing','No usable timestamps; muxer must infer timing. Manual review required.')
+    _log(f'[HDR best effort] Source entries={source_count}; encoded entries={staged_count}; keeping encoded duration/timestamps, not forcing source frame count.',flush=True)
+    current,failures=_inject_all_metadata(encoded,info,root,work,warnings)
+    rebuilt=work/'rebuilt.mkv'
+    _run(_tool(root,'mkvmerge'),'--output',rebuilt,*timing_args,str(current),'--no-video',str(staged_mkv))
+    _require_output(rebuilt)
+    info['review_candidate']=rebuilt
+    # The complete mux now exists, even if a subsequent check fails.
+    # Run independent, read-only checks for both formats; no early abort.
+    final_count=None
+    timing_ok=False
+    actual_dv=False
+    actual_hdr10plus=False
+    rpu_count=None
+    hdr10plus_count=None
+    profile_ok=not info.get('convert_p7')
+    try:
+        final_pts=_packet_timestamps(ffprobe,rebuilt,strict=False)
+        final_count=len(final_pts)
+        if target_pts and final_count==len(target_pts):
+            delta=max(abs((a-target_pts[0])-(b-final_pts[0])) for a,b in zip(target_pts,final_pts))
+            timing_ok=delta<=0.005000001
+            _log(f'[HDR best effort] Final entries={final_count}; max delta against encoded timeline={delta*1000:.3f} ms.',flush=True)
+        if not timing_ok:
+            _hdr_warning(warnings,'final timing',f'Encoded entries={staged_count}, muxed entries={final_count}; timing could not be fully verified.')
+    except FFmpegCancelled:
+        raise
+    except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as exc:
+        _hdr_warning(warnings,'final timing',str(exc))
+    verify_hevc=work/'verify.hevc'
+    extracted=False
+    try:
+        _run(ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-i',rebuilt,'-map','0:v:0','-c:v','copy','-bsf:v','hevc_mp4toannexb','-f','hevc',verify_hevc)
+        _require_output(verify_hevc)
+        extracted=True
+    except FFmpegCancelled:
+        raise
+    except (HDRPipelineError,OSError,ValueError,TypeError) as exc:
+        _hdr_warning(warnings,'final HEVC extraction',str(exc))
+    if info.get('dolby_vision') and extracted:
+        try:
+            got=work/'verify_rpu.bin'
+            _run(_tool(root,'dovi_tool'),'extract-rpu','-i',verify_hevc,'-o',got)
+            _require_output(got)
+            rpu_count=_rpu_frame_count(root,got)
+            actual_dv=rpu_count>0
+            same_hash=_hash(info['rpu'])==_hash(got)
+            _log(f'[HDR best effort] Dolby Vision RPU entries={rpu_count}; original RPU hash match={same_hash}; picture alignment unverified.',flush=True)
+            if rpu_count!=final_count or not same_hash:
+                _hdr_warning(warnings,'Dolby Vision verification',f'RPU entries={rpu_count}, muxed packets={final_count}; original hash match={same_hash}.')
+        except FFmpegCancelled:
+            raise
+        except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as exc:
+            _hdr_warning(warnings,'Dolby Vision verification',str(exc))
+    if info.get('hdr10plus') and extracted:
+        try:
+            got=work/'verify_hdr10plus.json'
+            _run(_tool(root,'hdr10plus_tool'),'extract',verify_hevc,'-o',got)
+            scene=_scene(got)
+            hdr10plus_count=len(scene)
+            actual_hdr10plus=hdr10plus_count>0
+            same_metadata=scene==_scene(info['hdr_json'])
+            _log(f'[HDR best effort] HDR10+ entries={hdr10plus_count}; original metadata match={same_metadata}; picture alignment unverified.',flush=True)
+            if hdr10plus_count!=final_count or not same_metadata:
+                _hdr_warning(warnings,'HDR10+ verification',f'Metadata entries={hdr10plus_count}, muxed packets={final_count}; original metadata match={same_metadata}.')
+        except FFmpegCancelled:
+            raise
+        except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as exc:
+            _hdr_warning(warnings,'HDR10+ verification',str(exc))
+    if info.get('convert_p7'):
+        try:
+            probe=json.loads(_run(ffprobe,'-v','error','-select_streams','v:0','-show_entries','stream_side_data=dv_profile,dv_bl_signal_compatibility_id,el_present_flag,rpu_present_flag','-show_streams','-of','json',rebuilt))
+            records=[sd for st in probe.get('streams',[]) for sd in st.get('side_data_list',[]) if sd.get('side_data_type')=='DOVI configuration record']
+            profile_ok=(len(records)==1 and int(records[0].get('dv_profile',-1))==8 and
+                        int(records[0].get('dv_bl_signal_compatibility_id',-1))==1 and
+                        int(records[0].get('el_present_flag',-1))==0 and int(records[0].get('rpu_present_flag',-1))==1)
+            if not profile_ok:_hdr_warning(warnings,'Dolby Vision signaling',f'Expected P8.1; got {records}')
+        except FFmpegCancelled:
+            raise
+        except (HDRPipelineError,OSError,ValueError,TypeError,KeyError) as exc:
+            _hdr_warning(warnings,'Dolby Vision signaling',str(exc))
+    complete=((not info.get('dolby_vision') or actual_dv) and
+              (not info.get('hdr10plus') or actual_hdr10plus))
+    publishable=(complete and not failures and profile_ok and timing_ok and
+                 staged_count is not None and final_count==staged_count)
+    _log(f'[HDR best effort] Mux finished; requested metadata present={complete}; '
+         f'container/timing checks passed={publishable}; exact picture alignment NOT verified. Keep original.',flush=True)
+    return rebuilt,{'processed':True,'best_effort':True,'review_required':True,
+        'frames':final_count,'source_timing_entries':source_count,'encoded_timing_entries':staged_count,
+        'dolby_vision_present':actual_dv,'hdr10plus_present':actual_hdr10plus,
+        'rpu_count':rpu_count,'hdr10plus_count':hdr10plus_count,
+        'dolby_vision_verified':False,'hdr10plus_verified':False,'timestamps_verified':False,
+        'timing_warnings':warnings,'encoded_timeline_verified':timing_ok,
+        'converted_p7_to_p81':bool(info.get('convert_p7') and profile_ok and actual_dv),
+        'requested_metadata_present':complete,'publishable':publishable,'injection_failures':failures}
+
+
+def _publish_best_effort(staged_mkv,info,ffmpeg,ffprobe,root,work,**kwargs):
+    rebuilt,result=finish_hdr_best_effort(staged_mkv,info,ffmpeg,ffprobe,root,work,**kwargs)
+    if not result['publishable']:
+        # The mux is COMPLETE, even if a tool refused one metadata stream.
+        # The outer engine will retain it and the saved original metadata.
+        raise HDRPipelineError('Best-effort HDR mux completed, but requested metadata or picture count could not be confirmed; retaining complete mux for manual review')
+    check_cancel()
+    os.replace(rebuilt,staged_mkv)
+    return result
+
+
 def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Path, work: Path) -> dict:
     """Reinject metadata, mux selected audio/subtitles/chapters from staged MKV, verify final."""
     if not (info['dolby_vision'] or info['hdr10plus']): return {'processed':False}
@@ -358,26 +724,36 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     # P7 uses packet timing only when source packet count agrees with RPU count.
     # If source required decoding, keep decoded checks for the entire P7 path.
     source_pts = info.get('source_pts')
-    if source_pts is None:
-        source_pts, source_method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'source')
-    else:
-        source_method = info.get('source_pts_method', 'decoded')
-        _log(f'[HDR performance] Reusing {len(source_pts)} preflight source PTS', flush=True)
-    source_count = len(source_pts)
-    fast_timing = not info.get('convert_p7') or source_method == 'packet'
-    if fast_timing:
-        staged_pts, staged_method = _timestamps_fast_or_decode(ffprobe, staged_mkv, 'staged', expected_count=source_count)
-    else:
-        staged_pts = _frame_timestamps(ffprobe, staged_mkv)
-        staged_method = 'decoded'
-    if info.get('source_rpu_count') is not None and info['source_rpu_count'] != source_count and not info.get('rpu_tolerance_95j'):
-        raise HDRPipelineError('Source RPU count changed since preflight')
-    if len(staged_pts) != source_count:
-        raise HDRPipelineError(
-            f'PTS/frame mismatch: source PTS={len(source_pts)}, encoded PTS={len(staged_pts)}, '
-            f'source frames={source_count}; refusing unsafe RPU alignment')
-    if info['hdr10plus'] and len(_scene(info['hdr_json'])) != source_count:
-        raise HDRPipelineError('HDR10+ source frame mismatch')
+    source_count=None
+    staged_pts=None
+    warnings=info.setdefault('timing_warnings',[])
+    try:
+        if source_pts is None:
+            source_pts, source_method = _timestamps_fast_or_decode(ffprobe, info['input_path'], 'source')
+        else:
+            source_method = info.get('source_pts_method', 'decoded')
+            _log(f'[HDR performance] Reusing {len(source_pts)} preflight source PTS', flush=True)
+        source_count = len(source_pts)
+        fast_timing = not info.get('convert_p7') or source_method.startswith('packet')
+        policy='keep' if info.get('convert_p7') else None
+        if fast_timing:
+            staged_pts, staged_method = _timestamps_fast_or_decode(ffprobe, staged_mkv, 'staged',
+                expected_count=source_count,duplicate_policy=policy,warnings=warnings,
+                allow_count_mismatch=True)
+        else:
+            staged_pts = _frame_timestamps(ffprobe, staged_mkv)
+            staged_method = 'decoded'
+        if info.get('source_rpu_count') is not None and info['source_rpu_count'] != source_count and not info.get('rpu_tolerance_95j'):
+            raise HDRPipelineError('Source RPU count changed since preflight')
+        if len(staged_pts) != source_count:
+            raise HDRPipelineError(f'Picture/timestamp count differs: source={source_count}, encoded={len(staged_pts)}; exact metadata alignment cannot be guaranteed')
+        if info['hdr10plus'] and len(_scene(info['hdr_json'])) != source_count:
+            raise HDRPipelineError('HDR10+ source frame mismatch')
+    except FFmpegCancelled:
+        raise
+    except (HDRPipelineError,OSError,ValueError,KeyError,TypeError) as exc:
+        return _publish_best_effort(staged_mkv,info,ffmpeg,ffprobe,root,work,
+            encoded=encoded,staged_pts=staged_pts,source_count=source_count,reason=str(exc))
     _log(f'[HDR performance] source/staged PTS entries: {source_count}/{len(staged_pts)} '
           f'(source={source_method}, staged={staged_method})', flush=True)
     # A re-encode can alter the timestamps without dropping frames (notably
@@ -388,41 +764,53 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     offsets = [((b-staged_pts[0])-(a-source_pts[0])) for a,b in zip(source_pts,staged_pts)]
     max_delta = max(abs(v) for v in offsets)
     first_changed = next((i for i,v in enumerate(offsets) if abs(v)>0.003), None)
-    timing_restored = first_changed is not None
+    timing_restored = first_changed is not None or source_method=='packet-repaired' or staged_method=='packet-warning'
     if timing_restored:
         _log('HDR timing: staged PTS differs from source; restoring original VFR timestamps. '
               f'frames={source_count}, first_mismatch_frame={first_changed}, '
               f'max_delta_ms={max_delta*1000:.3f}', flush=True)
     timestamps_file = work/'video_timestamps.txt'
     _timestamps_v2(timestamps_file, source_pts)
-    current=encoded
-    if info['dolby_vision']:
-        dv=work/'with_dv.hevc'
-        _run(_tool(root,'dovi_tool'),'inject-rpu','-i',current,'--rpu-in',info['rpu'],'-o',dv)
-        current=dv
-    if info['hdr10plus']:
-        both=work/'with_hdr10plus.hevc'
-        _run(_tool(root,'hdr10plus_tool'),'inject','-i',current,'-j',info['hdr_json'],'-o',both)
-        current=both
+    current,failures=_inject_all_metadata(encoded,info,root,work,warnings)
+    dv=work/'with_dv.hevc'
     mkvmerge=_tool(root,'mkvmerge')
     rebuilt=work/'rebuilt.mkv'
     # Input #1 supplies the existing selected audio/subtitles, attachments and chapters.
     _run(mkvmerge,'--output',rebuilt,'--timestamps',f'0:{timestamps_file}',str(current),'--no-video',str(staged_mkv))
+    # Completed mux candidate remains available for manual review on a later
+    # verification failure. Never select a partially written mux.
+    info['review_candidate']=rebuilt
+    if failures:
+        raise HDRPipelineError('HDR mux completed after failed metadata injection: '+', '.join(failures))
     verify_hevc=work/'verify.hevc'
     _run(ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-i',rebuilt,'-map','0:v:0','-c:v','copy','-bsf:v','hevc_mp4toannexb','-f','hevc',verify_hevc)
     if fast_timing:
-        final_pts, final_method = _timestamps_fast_or_decode(ffprobe, rebuilt, 'rebuilt', expected_count=source_count)
+        final_pts, final_method = _timestamps_fast_or_decode(ffprobe, rebuilt, 'rebuilt',
+            expected_count=source_count,duplicate_policy=policy,warnings=warnings)
     else:
         final_pts = _frame_timestamps(ffprobe, rebuilt)
         final_method = 'decoded'
     _log(f'[HDR 223] timing methods: source={source_method}, staged={staged_method}, final={final_method}', flush=True)
     if len(final_pts) != source_count: raise HDRPipelineError(f'MKV frame count mismatch: expected={source_count}, actual={len(final_pts)}')
     # mkvmerge timestamps v2 is relative to the first source PTS.
-    if len(final_pts) != len(source_pts) or any(
-        abs((a-source_pts[0])-(b-final_pts[0])) > 0.002
-        for a,b in zip(source_pts,final_pts)
-    ):
-        raise HDRPipelineError('MKV timestamps differ from original source after HDR reinjection')
+    max_final_delta=max(abs((a-source_pts[0])-(b-final_pts[0])) for a,b in zip(source_pts,final_pts))
+    if max_final_delta>0.005000001 and info.get('convert_p7'):
+        # A mux that reproduces the original tied timestamps can differ from
+        # the locally repaired timeline by more than 5 ms. Only extend the
+        # tolerance at the actual corrected locations, not across the movie.
+        corrections={a['frame']-1:a['shift_ms']/1000 for note in warnings
+                     if note.get('action')=='repair' for a in note.get('adjustments',[])}
+        for i,(a,b) in enumerate(zip(source_pts,final_pts)):
+            delta=(b-final_pts[0])-(a-source_pts[0])
+            repair=corrections.get(i,0.0)
+            if abs(delta)>0.005000001 and abs(delta+repair)>0.005000001:
+                raise HDRPipelineError(f'MKV timestamps differ from source after HDR reinjection: {max_final_delta*1000:.3f} ms (frame {i+1})')
+    elif max_final_delta>0.002000001 and not info.get('convert_p7'):
+        raise HDRPipelineError(f'MKV timestamps differ from source after HDR reinjection: {max_final_delta*1000:.3f} ms')
+    if max_final_delta>0.002000001 or final_method=='packet-warning':
+        warnings.append({'stage':'rebuilt','action':'minor_variation','max_delta_ms':round(max_final_delta*1000,3)})
+        _log(f'[HDR WARNING] Rebuilt timing differs slightly (max {max_final_delta*1000:.3f} ms); '
+             'retaining encoded output if all HDR metadata checks pass.',flush=True)
     if info['dolby_vision']:
         got=work/'verify_rpu.bin'
         _run(_tool(root,'dovi_tool'),'extract-rpu','-i',verify_hevc,'-o',got)
@@ -472,4 +860,5 @@ def restore(staged_mkv: Path, info: dict, ffmpeg: Path, ffprobe: Path, root: Pat
     # Replace only staged file, never published destination or source.
     check_cancel()
     os.replace(rebuilt,staged_mkv)
-    return {'processed':True,'frames':source_count,'dolby_vision_verified':info['dolby_vision'],'hdr10plus_verified':info['hdr10plus'], 'timestamps_verified':True, 'source_timestamps_restored':timing_restored, 'max_staged_timestamp_delta_ms':round(max_delta*1000,3), 'first_staged_timestamp_mismatch_frame':first_changed, 'converted_p7_to_p81':bool(info.get('convert_p7')), 'rpu_tolerance_95j':info.get('rpu_tolerance_95j')}
+    return {'processed':True,'frames':source_count,'dolby_vision_verified':info['dolby_vision'],'hdr10plus_verified':info['hdr10plus'], 'timestamps_verified':not bool(warnings), 'timing_warnings':warnings,
+            'max_final_timestamp_delta_ms':round(max_final_delta*1000,3), 'source_timestamps_restored':timing_restored, 'max_staged_timestamp_delta_ms':round(max_delta*1000,3), 'first_staged_timestamp_mismatch_frame':first_changed, 'converted_p7_to_p81':bool(info.get('convert_p7')), 'rpu_tolerance_95j':info.get('rpu_tolerance_95j')}

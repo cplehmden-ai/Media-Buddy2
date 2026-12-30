@@ -17,6 +17,7 @@ import tempfile
 import shutil
 import sys
 import xml.etree.ElementTree as ET
+import nfo_reader
 from pathlib import Path
 from urllib.parse import quote
 
@@ -91,7 +92,7 @@ def scan_videos(folder):
     for video in linked_files(folder):
         if video.is_file() and is_media(video, media_patterns()) and video.with_suffix('.nfo').is_file():
             try:
-                if ET.parse(video.with_suffix('.nfo')).getroot().tag == 'musicvideo':
+                if nfo_reader.parse(video.with_suffix('.nfo')).getroot().tag == 'musicvideo':
                     result.append(video)
             except ET.ParseError:
                 pass
@@ -503,7 +504,7 @@ class NfoEditor(QWidget):
         self.tree = None
         if self.path:
             try:
-                tree = ET.parse(self.path)
+                tree = nfo_reader.parse(self.path)
                 if tree.getroot().tag != 'artist': raise ValueError(_('No artist.nfo'))
                 self.tree = tree
             except (OSError, ET.ParseError, ValueError) as exc:
@@ -586,6 +587,9 @@ class MusicvideoPostprocess(QWidget):
             else:
                 button.clicked.connect(fn)
             buttons.addWidget(button, row, column)
+        self.to_library=QPushButton(_('Transfer all to library'))
+        self.to_library.clicked.connect(self.transfer_to_library)
+        buttons.addWidget(self.to_library,2,0,1,2)
         buttons.setColumnStretch(0, 1)
         buttons.setColumnStretch(1, 1)
         art_layout.addLayout(buttons)
@@ -624,7 +628,7 @@ class MusicvideoPostprocess(QWidget):
         folder=QFileDialog.getExistingDirectory(self,_('Select music video folder'),self.folder_edit.text())
         if folder:self.folder_edit.setText(folder)
 
-    def open_folder(self, folder_override=None):
+    def open_folder(self, folder_override=None, *, notify_empty=True):
         if isinstance(folder_override,bool):folder_override=None
         folder=Path(folder_override if folder_override is not None else self.folder_edit.text().strip())
         if not folder.is_dir():
@@ -635,7 +639,9 @@ class MusicvideoPostprocess(QWidget):
         self.loading=True;self.video_list.clear();self.video_list.addItems([p.stem for p in self.videos]);self.loading=False
         self.pages.setCurrentIndex(1);self.views.setCurrentIndex(0)
         self.video_list.setCurrentRow(0 if self.videos else -1)
-        if not self.videos:QMessageBox.information(self,_('Music videos'),_('No music videos with a valid NFO found.'))
+        if not self.videos:
+            self.switch_video(-1)
+            if notify_empty:QMessageBox.information(self,_('Music videos'),_('No music videos with a valid NFO found.'))
 
     def switch_video(self, index):
         if self.loading:return
@@ -644,7 +650,7 @@ class MusicvideoPostprocess(QWidget):
         self.current=self.videos[index] if 0<=index<len(self.videos) else None
         self.tree=None
         if self.current:
-            try:self.tree=ET.parse(self.current.with_suffix('.nfo'))
+            try:self.tree=nfo_reader.parse(self.current.with_suffix('.nfo'))
             except (ET.ParseError,OSError) as exc:QMessageBox.warning(self,_('Music videos'),str(exc))
         root=self.tree.getroot() if self.tree is not None else None
         self.initial={key:_value(root,key) if root is not None else '' for key in self.inputs}
@@ -652,8 +658,9 @@ class MusicvideoPostprocess(QWidget):
         self.plot.setPlainText(_value(root,'plot') if root is not None else '')
         for art in self.video_art:art.display_video(self.current)
 
-    def save_current(self):
-        if self.current is None or self.tree is None:return True
+    def save_current(self,strict=False):
+        if self.current is None:return True
+        if self.tree is None:return not strict
         root=self.tree.getroot()
         changed={key for key in ('artist','title','album') if self.inputs[key].text().strip()!=self.initial.get(key,'').strip()}
         # A track ID cannot be trusted after artist/title changes. Album IDs are independent.
@@ -666,11 +673,40 @@ class MusicvideoPostprocess(QWidget):
         _update(root,'plot',self.plot.toPlainText())
         # Never rename source media until the NFO has been saved successfully.
         nfo=self.current.with_suffix('.nfo')
-        if not can_autosave(self, nfo):return True
+        if not can_autosave(self, nfo):return not strict
         try:_write_tree(self.tree,nfo)
-        except OSError as exc:report_save_failure(self,nfo,exc,_('Music videos'));return True
+        except OSError as exc:report_save_failure(self,nfo,exc,_('Music videos'));return not strict
         self.initial={key:self.inputs[key].text().strip() for key in self.inputs}
         return True
+
+    def transfer_to_library(self):
+        if not self.videos:return
+        api=getattr(self.window(),'http_api',None)
+        if api is None:
+            QMessageBox.warning(self,_('Transfer to library'),_('Enable the HTTP API in integration settings first.'));return
+        if not self.save_current(strict=True):
+            QMessageBox.warning(self,_('Transfer to library'),_('Save the metadata successfully before transferring.'));return
+        from log_text import display_message
+        try:
+            from musicvideo_library_dialog import MusicvideoLibraryDialog
+            from musicvideo_library_transfer import compatible
+            from library_transfer_setup import prepare_transfer
+            selected=prepare_transfer(api,self,compatible)
+            if selected is None:return
+            client,resources=selected
+            try:
+                folder=self.folder_edit.text()
+                dlg=MusicvideoLibraryDialog(api,client['client_id'],folder,list(self.videos),media_patterns(),self,resources=resources)
+                dlg.exec()
+            finally:resources.finish()
+        except (OSError,ValueError,RuntimeError,ET.ParseError) as exc:
+            QMessageBox.warning(self,_('Transfer to library'),display_message(exc));return
+        self.current=None;self.tree=None
+        self.open_folder(folder_override=folder,notify_empty=False)
+        if dlg.result_message:
+            host=self.window()
+            if hasattr(host,'set_work_status'):
+                host.set_work_status('done');host.set_work_status('log',dlg.result_message)
 
     def pick_cover(self):
         if not self.current:return

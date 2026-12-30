@@ -2,6 +2,7 @@
 Original videos are READ ONLY. External outputs are never silently overwritten.
 """
 from __future__ import annotations
+from log_text import log_message, display_message
 import nfo_header
 from linked_media_walk import linked_files
 import json, random, subprocess, tempfile, math, os
@@ -27,7 +28,7 @@ def metadata(path):
     data=json.loads(run([tool('ffprobe'),'-v','error','-show_format','-show_streams','-of','json',path]))
     streams=data.get('streams',[])
     v=next((x for x in streams if x.get('codec_type')=='video'),None)
-    if not v:raise RuntimeError('Keine Videospur gefunden')
+    if not v:raise RuntimeError(log_message('No video stream found'))
     a=next((x for x in streams if x.get('codec_type')=='audio'),{})
     dur=float(data.get('format',{}).get('duration') or v.get('duration') or 0)
     if dur<=0:raise RuntimeError('Videolaufzeit unbekannt')
@@ -43,7 +44,8 @@ def metadata(path):
                 codec=v.get('codec_name','unknown'),audio_codec=a.get('codec_name','unknown'),
                 channels=a.get('channels',0),language=a.get('tags',{}).get('language','und'))
 
-def magick(*args):run([tool('magick'),*args])
+import artwork_cv as art
+import cv2
 
 def images_for(path, meta, work, rng):
     count=rng.randint(10,20)
@@ -59,11 +61,7 @@ def images_for(path, meta, work, rng):
     return shots
 
 def fit_image(src,dst,w,h,cover=False):
-    # cover=True is only for decorative backgrounds. Visible screenshots never stretch.
-    if cover:
-        magick(src,'-auto-orient','-resize',f'{w}x{h}^','-gravity','center','-extent',f'{w}x{h}',dst)
-    else:
-        magick(src,'-auto-orient','-resize',f'{w}x{h}','-background','#172636','-gravity','center','-extent',f'{w}x{h}',dst)
+    art.save(art.fit(art.load(src),w,h,cover),dst)
 
 def backdrop_base(shots,work,template):
     dst=work/'back_base.png'
@@ -71,7 +69,7 @@ def backdrop_base(shots,work,template):
         fit_image(template,dst,1920,1080,True)
     else:
         fit_image(shots[-1],dst,1920,1080,True)
-        magick(dst,'-blur','0x9',dst)
+        art.save(cv2.GaussianBlur(art.load(dst),(0,0),9),dst)
     return dst
 
 def cover_base(shots,work,template):
@@ -79,39 +77,30 @@ def cover_base(shots,work,template):
     if template:fit_image(template,dst,1000,1500,True)
     else:
         fit_image(shots[-1],dst,1000,1500,True)
-        magick(dst,'-blur','0x11',dst)
+        art.save(cv2.GaussianBlur(art.load(dst),(0,0),11),dst)
     return dst
 
 def layer(src,work,name,w,h,angle=0,border=None):
     dst=work/f'{name}.png'
     # Collage tiles may be cropped at their edges, but must never stretch or show bars.
     fit_image(src,dst,w,h,True)
-    # Configuration values are strings; convert to Path before checking existence.
     border = Path(border) if border else None
+    a=art.load(dst)
     if border and border.is_file():
-        # Border templates are transparent PNG overlays, not decorative backgrounds.
-        # Resizing via fit_image(..., cover=True) uses -extent, whose default
-        # background turns transparent pixels opaque black in ImageMagick.
-        # Scale the complete frame to the tile size and preserve its alpha.
-        overlay=work/f'{name}_border.png'
-        magick(border,'-auto-orient','-resize',f'{w}x{h}!',overlay)
-        magick(dst,overlay,'-compose','over','-composite',dst)
-    else:magick(dst,'-bordercolor','#e2e8ef','-border','7',dst)
-    if angle:magick(dst,'-background','none','-rotate',str(angle),dst)
+        a=art.over(a,art.resize(art.load(border),w,h),0,0)
+    else:
+        a=cv2.copyMakeBorder(a,7,7,7,7,cv2.BORDER_CONSTANT,value=(226,232,239,255))
+    if angle:a=art.rotate(a,angle)
+    art.save(a,dst)
     return dst
 
 def compose(base,overlays,dest):
-    args=[str(base)]
-    for image,x,y in overlays:
-        args.extend(['(',str(image),')','-gravity','northwest','-geometry',f'+{x}+{y}','-compose','over','-composite'])
-    args.append(str(dest));magick(*args)
-
-def font_args(font):return ['-font',font] if font else []
+    a=art.load(base)
+    for image,x,y in overlays:a=art.over(a,art.load(image),x,y)
+    art.save(a,dest)
 
 def text_overlay(base,text,x,y,size,font,gravity='northwest'):
-    # text is an argv item, not a shell fragment: special chars are safe.
-    magick(base,*font_args(font),'-gravity',gravity,'-fill','white','-stroke','#13202c','-strokewidth','2',
-           '-pointsize',str(size),'-annotate',f'+{x}+{y}',text,'-stroke','none','-annotate',f'+{x}+{y}',text,base)
+    art.save(art.text(art.load(base),text,x,y,size,font,gravity),base)
 
 def logo_path(name):
     """Return an existing artwork, or None for a dynamic template fallback."""
@@ -148,10 +137,7 @@ def dynamic_logo(name,work,index):
     if len(label)>15:label=label[:15]
     pointsize=34 if len(label)<=4 else 27 if len(label)<=7 else 20
     out=work/f'generated_logo_{index}.png'
-    magick(template,'-resize','150x90!','-gravity','center',
-           '-font','DejaVu-Sans-Bold','-fill','white',
-           '-stroke','#1b2228','-strokewidth','1',
-           '-pointsize',str(pointsize),'-annotate','+0+0',label,out)
+    art.save(art.text(art.resize(art.load(template),150,90),label,0,0,pointsize,'DejaVu-Sans-Bold','center',1,'#1b2228'),out)
     return out
 
 def video_logo(codec):
@@ -248,13 +234,14 @@ def poster(shots,meta,title,year,dst,work,options):
         icon=logo_path(label)
         if icon and icon.is_file():
             img=work/f'logo_{i}.png'
-            magick(icon,'-resize','140x85','-background','none','-gravity','center',
-                   '-extent','150x90',img)
+            a=art.scaled(art.load(icon),140,85)
+            import numpy as np
+            art.save(art.over(np.zeros((90,150,4),dtype=np.uint8),a,(150-a.shape[1])//2,(90-a.shape[0])//2),img)
         else:
             img=dynamic_logo(label,work,i)
         overlay.append((img,105+i*160,1350))
     if overlay:compose(base,overlay,base)
-    magick(base,'-quality','91',dst)
+    art.save(art.load(base),dst)
 
 def fanart(shots,dst,work,options,meta=None):
     mode=int(options.get('fanart_count',6))
@@ -305,19 +292,16 @@ def fanart(shots,dst,work,options,meta=None):
         for i in range(mode):
             im=layer(shots[i],work,f'fanart_portrait_{i}',tile_w,tile_h,
                      angles[mode][i],border)
-            # ImageMagick rotates around the center, expanding the PNG canvas.
+            # Rotation expands the canvas around the center.
             overlays.append((im,left+i*step-rotation_pad//2,
                              top+offsets[mode][i]-rotation_pad//2))
         compose(base,overlays,work/'fanart_done.png')
-        magick(work/'fanart_done.png','-quality','91',dst)
+        art.save(art.load(work/'fanart_done.png'),dst)
         return
     if mode==1:
         base=backdrop_base(shots,work,None)
-        main=work/'single.png';fit_image(shots[0],main,1920,1080)
-        # Full un-cropped screenshot, blurred fill for non-16:9 formats.
-        # Remove solid-color fit bars by making main image transparent outside the scaled area.
-        magick(shots[0],'-auto-orient','-resize','1920x1080',main)
-        magick(base,main,'-gravity','center','-compose','over','-composite','-quality','91',dst)
+        a=art.scaled(art.load(shots[0]),1920,1080)
+        art.save(art.over(art.load(base),a,(1920-a.shape[1])//2,(1080-a.shape[0])//2),dst)
         return
     base=backdrop_base(shots,work,options.get('backdrop_template'))
     # Normalized positions: four/five-image layouts emphasize the upper part.
@@ -332,7 +316,7 @@ def fanart(shots,dst,work,options,meta=None):
         im=layer(shots[i],work,f'fanart_{i}',w,h,a,border)
         overlays.append((im,x,y))
     compose(base,overlays,work/'fanart_done.png')
-    magick(work/'fanart_done.png','-quality','91',dst)
+    art.save(art.load(work/'fanart_done.png'),dst)
 
 def write_nfo(path,title,year,genre,plot,mpaa):
     root=ET.Element('movie')
@@ -363,9 +347,9 @@ def process(path,source,output,options=None,log=None):
     # Existing files remain untouched, even when the user runs the batch twice.
     pending=[(name,p) for name,p in targets if not p.exists()]
     if not pending:
-        log(f'Übersprungen (alle Ziele vorhanden): {path.name}')
+        log(log_message('Skipped (all outputs already exist): {v0}').format(v0=path.name))
         return 'skipped'
-    log(f'Bearbeite: {path.name}')
+    log(log_message('Processing: {v0}').format(v0=path.name))
     if any(name in ('Poster','Fanart') for name,_ in pending):
         with tempfile.TemporaryDirectory(prefix='mb138_') as tmp:
             work=Path(tmp);rng=random.Random();shots=images_for(path,meta,work,rng)
@@ -401,6 +385,6 @@ def batch(source,output,options=None,log=None,should_stop=None):
         try:result=process(p,source,output,options,log)
         except Exception as e:
             counts['error']+=1
-            if log:log(f'FEHLER {p.name}: {e}')
+            if log:log(log_message('ERROR {v0}: {v1}').format(v0=p.name, v1=e))
         else:counts[result]+=1
     return counts

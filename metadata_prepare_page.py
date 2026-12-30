@@ -46,5 +46,5 @@ class MetadataPreparePage(SingleFolderEntryPage):
         except Exception as exc:
             QMessageBox.warning(self,_('Prepare metadata'),_(str(exc))); return
         msg=_('Created: {created} | Skipped: {skipped} | Errors: {errors}').format(created=created,skipped=skipped,errors=len(errors))
-        self.window().set_work_status('phase',msg); event(msg)
+        self.window().set_work_status('phase',msg); event(f'Metadata preparation: created={created}; skipped={skipped}; errors={len(errors)}')
         if errors: QMessageBox.warning(self,_('Prepare metadata'),msg+'\n'+'\n'.join(errors[:10]))

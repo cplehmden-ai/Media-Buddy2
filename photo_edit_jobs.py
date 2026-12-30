@@ -29,10 +29,28 @@ def create(p,values,strokes=None,rebuild=None):
     if j.exists() or j.is_symlink(): raise ValueError('Existing edit job: '+str(j))
     st=p.stat(); atomic(j,{'version':1,'source':[st.st_size,st.st_mtime_ns],'operations':(strokes or [])+[{'type':'adjustments','values':values}],'phase':'pending','distance':current_distance(),'rebuild':rebuild})
 
+def normalize_master(a):
+    """Keep 16-bit samples; accept opaque alpha from external photo editors."""
+    import numpy as np
+    if a.dtype!=np.uint16:
+        raise ValueError('Expected 16-bit RGB master')
+    if a.ndim==2:
+        a=a[:,:,None]
+    if a.ndim!=3 or a.shape[2] not in (1,2,3,4):
+        raise ValueError('Unsupported master image channels')
+    if a.shape[2] in (2,4):
+        # The photo pipeline writes RGB, not RGBA. Never discard real transparency.
+        if not np.all(a[:,:,-1]==np.iinfo(np.uint16).max):
+            raise ValueError('Master contains non-opaque transparency; save an opaque photo instead')
+        a=a[:,:,:-1]
+    if a.shape[2]==1:
+        a=np.repeat(a,3,axis=2)
+    return np.ascontiguousarray(a)
+
 def run(p):
     j=job_path(p); safe(p); safe(j); d=json.loads(j.read_text(encoding='utf-8'))
     if d['phase']=='pending':
-        import numpy as np, pyjpegxl
+        import pyjpegxl
         from PIL import Image
         from photo_adjustments import apply
         from photo_batch import fit, variants, save_output
@@ -42,7 +60,7 @@ def run(p):
         exe=locate()
         if not exe: raise ValueError('ExifTool not found')
         _,a=pyjpegxl.read_to_numpy(str(p))
-        if a.dtype!=np.uint16 or a.ndim!=3 or a.shape[2]!=3: raise ValueError('Expected 16-bit RGB master')
+        a=normalize_master(a)
         from photo_geometry import apply_operations
         old_h,old_w=a.shape[:2]
         recipe=None

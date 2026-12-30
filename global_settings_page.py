@@ -194,7 +194,6 @@ class GlobalSettingsPage(QWidget):
             (_('Album artwork in local album folder'),'AlbumArtworkLocal',True),
             (_('Embed album covers in audio files when supported'),'EmbedAlbumCover',True)):
             self._field(form,label,('Audio','Music',key),'bool',default)
-        layout.addWidget(QLabel(_('Artwork download and folder organization will be enabled when the corresponding processors are implemented.')))
         layout.addStretch()
 
     def _browse_artist_artwork(self,field):
@@ -357,7 +356,6 @@ class GlobalSettingsPage(QWidget):
         self._extra_field(series,_('Specials folder name'),'series_scraper_config.json',('TVShow','FolderSeasonSpecial'))
         self._extra_field(series,_('Create NFO for episodes not found online'),'series_scraper_config.json',('TVShow','Create_Episode_NFO_On_Missing_Info'),'bool',True)
         self._rating_editor(layout)
-        layout.addWidget(QLabel(_('Sort titles and other legacy V1 options will be reviewed after the movie wizard.')))
         layout.addStretch()
 
     def _rating_editor(self,layout):
@@ -443,7 +441,6 @@ class GlobalSettingsPage(QWidget):
         self._field(other,_('Fanart filename'),('VideoSettings','OtherVideoArtworkNames','Fanart'),
                     'text','{movie}-fanart.jpg')
         layout.addWidget(QLabel(_('The {movie} placeholder represents the final video filename without its extension.')))
-        layout.addWidget(QLabel(_('Artwork generation will be implemented with the Other Videos wizard.')))
         layout.addStretch()
 
     def _preset_changed(self,checked):

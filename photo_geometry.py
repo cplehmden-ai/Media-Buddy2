@@ -7,6 +7,9 @@ def apply_operations(a, operations):
         if kind=='retouch':
             from photo_manual_retouch import repair
             a=repair(a,op['strokes'])
+        elif kind=='clone':
+            from photo_clone_stamp import clone
+            a=clone(a,op['stroke'])
         elif kind=='rotate': a=np.rot90(a,-1)
         elif kind=='horizontal': a=a[:,::-1]
         elif kind=='vertical': a=a[::-1]

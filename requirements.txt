@@ -22,3 +22,7 @@ pyjpegxl==0.3.0
 onnxruntime
 
 pillow-heif
+
+# Optional MQTT integration (Test 291). Imported only when needed.
+paho-mqtt>=2.1,<3
+keyring>=25,<26

@@ -11,6 +11,7 @@ from wizard_page import WizardPage, ContrastProgressBar
 from metadata_runtime_ui import _style_progress
 from system_actions import available_actions
 from photo_scan import scan
+from log_manager import debug_logging_enabled, should_log, append_log_line
 
 class BatchThread(QThread):
     update=Signal(object); preview=Signal(object); result=Signal(object)
@@ -26,19 +27,23 @@ class BatchThread(QThread):
             cfg=self.cfg; engine=None; exe=None; initialized=False
             folder=Path(__file__).parent/'Log'; folder.mkdir(exist_ok=True)
             logpath=str(folder/f'photo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log')
+            debug=debug_logging_enabled()
             with open(logpath,'w',encoding='utf-8') as f:
-                def log(s): f.write(str(s)+'\n'); f.flush()
+                def log(s, *, info=False):
+                    if info or should_log(s, debug, photo=True):
+                        f.write(str(s)+'\n'); f.flush()
+                log(f"Start: {cfg['Folder']} | Logging: {'DEBUG' if debug else 'NORMAL'}",info=True)
                 from photo_formats import decoder_info
                 log(decoder_info())
                 photos,skipped,errors=scan(cfg['Folder'],archive_cfg); bad=len(errors)
-                for e in errors: log(e)
+                for e in errors: log('ERROR: '+str(e),info=True)
                 from photo_naming import assign
                 from configuration_store import effective
                 names=assign(cfg['Folder'],photos,effective(Path(__file__).parent/'Media-Buddy.json').get('PhotoNaming',{}),cfg,log,temporary)
                 counts=Counter(p.source.parent for p in photos); done=Counter(); start=time.monotonic()
                 for i,p in enumerate(photos):
                     if self.stop.is_set() or self.after.is_set(): break
-                    path=p.source; key=path.parent; self.update.emit((str(path),i,len(photos),done[key],counts[key],0)); log(path)
+                    path=p.source; key=path.parent; self.update.emit((str(path),i,len(photos),done[key],counts[key],0)); log(path,info=True)
                     initializing=False
                     try:
                         plan=missing_outputs(path,cfg,log,names.get(path))
@@ -73,7 +78,9 @@ class BatchThread(QThread):
                                 if any(t.samefile(src) for src in (path,*p.companions)): raise ValueError("Output identical to original")
                             if self.stop.is_set(): break
                             archive(p,archive_cfg,log)
-                        if plan: ok+=1
+                        if plan:
+                            ok+=1
+                            log(f"Processed: {path}")
                         else: already+=1
                     except Exception as e:
                         if initializing: raise
@@ -86,6 +93,9 @@ class BatchThread(QThread):
                 from photo_naming import cleanup
                 cleanup(temporary)
             except Exception as e: fatal=str(e)
+        if fatal and logpath:
+            try: append_log_line(logpath,'ERROR: '+fatal)
+            except OSError: pass
         self.result.emit((ok,already,bad,fatal,logpath,self.stop.is_set() or self.after.is_set()))
 
 class PhotoRunPage(StandardProgressPage):

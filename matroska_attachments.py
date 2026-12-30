@@ -24,23 +24,23 @@ def embed_series_attachments(video: Path, *, mkvpropedit: str = 'mkvpropedit', m
     thumb = video.with_name(video.stem + '-thumb.jpg')
     files = [p for p in (nfo, thumb) if p.is_file()]
     if not files:
-        return AttachmentResult(True, message='Keine Episoden-Anhänge vorhanden')
+        return AttachmentResult(True, message='No episode attachments found')
     from tool_manager import find_tool
     edit = (find_tool('mkvpropedit', mkvpropedit)[0] if mkvpropedit != 'mkvpropedit'
             else find_tool('mkvpropedit')[0])
     if not edit:
-        return AttachmentResult(False, message=f'mkvpropedit nicht gefunden: {mkvpropedit}')
+        return AttachmentResult(False, message=f'mkvpropedit not found: {mkvpropedit}')
     # Only delete known attachment names. Preserve every unrelated attachment.
     merge_candidate = Path(edit).with_name('mkvmerge.exe' if Path(edit).suffix.lower()=='.exe' else 'mkvmerge')
     merge = (find_tool('mkvmerge', mkvmerge)[0] if mkvmerge else None)
     if not merge:
         merge = str(merge_candidate) if merge_candidate.is_file() else find_tool('mkvmerge')[0]
     if not merge:
-        return AttachmentResult(False, message='mkvmerge zur sicheren Prüfung vorhandener Anhänge nicht gefunden')
+        return AttachmentResult(False, message='mkvmerge not found for safe inspection of existing attachments')
     try:
         info = subprocess.run([merge, '-J', str(video)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace')
         if info.returncode:
-            return AttachmentResult(False, message=info.stderr.strip() or 'mkvmerge -J fehlgeschlagen')
+            return AttachmentResult(False, message=info.stderr.strip() or 'mkvmerge -J failed')
         attachments = json.loads(info.stdout).get('attachments', [])
         existing_names = {a.get('file_name') for a in attachments}
         args = [edit, str(video)]

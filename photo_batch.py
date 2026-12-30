@@ -1,5 +1,6 @@
 """Test 232: non-destructive photo batch, native RGB arrays."""
 from photo_formats import is_raw, open_image
+from photo_log_text import diagnostic_english
 from pathlib import Path
 import tempfile, os, time
 import numpy as np
@@ -55,12 +56,12 @@ def develop(path,cfg,engine,log,manual=None,manual_shape=None):
     else:
         a,d=photo_raw.load(path,photo_raw.RAW_MODES[10] if not tech else photo_raw.RAW_MODES[0],0,0,crop_frame=cfg['Crop'] and mode=='slide',manual=manual,manual_shape=manual_shape)
         if cfg['Lens'] and mode=='positive':
-            try: a,ld=photo_lens.correct(a,photo_lens.metadata(path),raw=raw); log(ld)
+            try: a,ld=photo_lens.correct(a,photo_lens.metadata(path),raw=raw); log(diagnostic_english(ld))
             except Exception as e: log('Lens correction skipped: '+str(e))
         if strength:
-            if mode=='slide': a,sd=slide_correct(a,strength); log(sd)
-            a,sd=combined(a,strength,iso); log(sd)
-    log(d)
+            if mode=='slide': a,sd=slide_correct(a,strength); log(diagnostic_english(sd))
+            a,sd=combined(a,strength,iso); log(diagnostic_english(sd))
+    log(diagnostic_english(d))
     if engine:
         if detection is not None:
             detection,od=engine.orient(detection)
@@ -69,7 +70,7 @@ def develop(path,cfg,engine,log,manual=None,manual_shape=None):
                 a=np.ascontiguousarray(np.rot90(a,-k))
                 if fiber_basis is not None: fiber_basis=np.ascontiguousarray(np.rot90(fiber_basis,-k))
         else: a,od=engine.orient(a)
-        log(od)
+        log(diagnostic_english(od))
     log(f'Timing development/orientation: {time.perf_counter()-started:.2f} s')
     if cfg['Dust'] or cfg.get('SensorDust',True):
         p=proxy8(a); marked=p.copy(); repaired=p.copy(); mask=np.zeros(p.shape[:2],np.uint8)
@@ -79,10 +80,10 @@ def develop(path,cfg,engine,log,manual=None,manual_shape=None):
                 marked,repaired,mask,rd=hybrid_retouch(proxy8(detection),p,50,95,mode=3 if mode=='color' else 1,fiber_rgb=proxy8(fiber_basis) if fiber_basis is not None else None)
             else:
                 marked,repaired,mask,rd=retouch(p,50,repair_rgb=p)
-            log(rd); log(f'Timing retouch: {time.perf_counter()-t:.2f} s')
+            log(diagnostic_english(rd)); log(f'Timing retouch: {time.perf_counter()-t:.2f} s')
         # Preserve the tested negative pipeline: sensor-specific correction is for positives/slides.
         if cfg.get('SensorDust',True) and mode in ('positive','slide'):
-            t=time.perf_counter(); marked,repaired,mask,sd=correct_sensor_dust(p,marked,repaired,mask,50); log(sd)
+            t=time.perf_counter(); marked,repaired,mask,sd=correct_sensor_dust(p,marked,repaired,mask,50); log(diagnostic_english(sd))
             log(f'Timing sensor dust: {time.perf_counter()-t:.2f} s')
         if a.dtype==np.uint16:
             active=mask>0; a=a.copy(); a[active]=np.clip(a[active].astype(np.int32)+(repaired[active].astype(np.int32)-p[active].astype(np.int32))*257,0,65535).astype(np.uint16)

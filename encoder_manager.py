@@ -14,6 +14,17 @@ CODECS = {
 }
 CODEC_NAMES={'h264':'h264','hevc':'hevc','av1':'av1'}
 HARDWARE_ORDER=('qsv','nvenc','amf','videotoolbox','vaapi')
+# Named input decoders, keyed by the *source* codec (ffprobe codec_name).
+# QSV is proven in the P7 production pipeline. Other backends can be added
+# here after testing their frame formats and filter/encoder interoperability.
+INPUT_DECODERS = {
+    'qsv': {
+        'h264': 'h264_qsv', 'hevc': 'hevc_qsv', 'av1': 'av1_qsv',
+        'mpeg2video': 'mpeg2_qsv', 'vp8': 'vp8_qsv', 'vp9': 'vp9_qsv',
+        'vc1': 'vc1_qsv', 'mjpeg': 'mjpeg_qsv',
+    },
+}
+
 class EncoderError(ValueError): pass
 
 def installed_encoders(ffmpeg):
@@ -24,6 +35,126 @@ def installed_encoders(ffmpeg):
         fields=line.strip().split()
         if len(fields)>=2 and len(fields[0])==6 and fields[0][0]=='V': names.add(fields[1])
     return names
+
+def installed_decoders(ffmpeg):
+    try:
+        run = subprocess.run([str(ffmpeg), '-hide_banner', '-decoders'],
+                             capture_output=True, text=True, errors='replace', timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise EncoderError(f'Cannot list FFmpeg decoders: {exc}') from exc
+    if run.returncode:
+        raise EncoderError('Cannot list FFmpeg decoders: ' + run.stderr[-500:])
+    return {fields[1] for line in run.stdout.splitlines()
+            if len(fields := line.strip().split()) >= 2
+            and len(fields[0]) == 6 and fields[0][0] == 'V'}
+
+
+def input_decoder_candidate(source_codec, encoder, *, hardware_enabled=True, video_mode='recode'):
+    """Only choose a hardware input decoder for an active matching hardware encoder."""
+    if not hardware_enabled or video_mode != 'recode':
+        return None
+    for backend, decoders in INPUT_DECODERS.items():
+        if encoder.endswith('_' + backend):
+            return decoders.get(source_codec)
+    return None
+
+
+def decoder_input_args(decoder, stream_index):
+    """Must be inserted BEFORE the source -i, not before the output filename."""
+    return [f'-c:{stream_index}', decoder] if decoder else []
+
+
+def probe_input_decoder(tools, source, stream_index, decoder, *, on_log=print,
+                        video_filter=None, runner=None):
+    """Decode a few real input pictures to null, without changing the source.
+
+    An optional existing video filter is exercised too. No actual output
+    encoding or whole-film validation is performed.
+    """
+    from ffmpeg_manager import FFmpegCancelled, FFmpegError, run_ffmpeg
+    # Production probes are time-bounded; the injected runner exists for
+    # backwards-compatible diagnostic/test entry points.
+    timeout = {'timeout_seconds': 45} if runner is None else {}
+    runner = runner or run_ffmpeg
+    frames = 0
+
+    def progress(values):
+        nonlocal frames
+        try:
+            frames = max(frames, int(values.get('frame', 0)))
+        except (TypeError, ValueError):
+            pass
+
+    args = ['-loglevel', 'level+info', *decoder_input_args(decoder, stream_index),
+            '-i', str(source), '-map', f'0:{stream_index}', '-an', '-sn', '-dn',
+            *(['-vf', video_filter] if video_filter else []),
+            '-frames:v', '8', '-fps_mode:v:0', 'passthrough', '-f', 'null', '-']
+    try:
+        runner(tools, args, on_progress=progress, on_diagnostics=on_log, **timeout)
+    except FFmpegCancelled:
+        raise
+    except FFmpegError as exc:
+        on_log(f'[DECODER WARNING] {decoder} preflight failed: {exc}; '
+               'using native input decoder with configured encoder.')
+        return False
+    if not frames:
+        on_log(f'[DECODER WARNING] {decoder} preflight produced no pictures; '
+               'using native input decoder with configured encoder.')
+        return False
+    on_log(f'[DECODER] {decoder} input decoder preflight: {frames} pictures decoded.')
+    return True
+
+
+def resolve_input_decoder(tools, source, video, encoder, *, hardware_enabled=True,
+                          video_mode='recode', verify_hardware=True, on_log=print,
+                          video_filter=None):
+    """Return (chosen decoder or None for native, actual probe result or None).
+
+    An encoder being usable does not prove that the GPU can decode the
+    input codec/profile. List the installed decoders, then open the source.
+    """
+    candidate = input_decoder_candidate(video.get('codec_name'), encoder,
+                                        hardware_enabled=hardware_enabled, video_mode=video_mode)
+    if not candidate:
+        return None, None
+    try:
+        listed = installed_decoders(tools.ffmpeg)
+    except EncoderError as exc:
+        on_log(f'[DECODER WARNING] {exc}; using native input decoder.')
+        return None, False
+    if candidate not in listed:
+        on_log(f'[DECODER] {candidate} not included in FFmpeg; using native input decoder.')
+        return None, False
+    if not verify_hardware:
+        return candidate, None
+    on_log(f'[DECODER] Testing {candidate} on {video.get("codec_name")} input '
+           f'{video.get("width")}x{video.get("height")}.')
+    usable = probe_input_decoder(tools, source, video['index'], candidate,
+                                 on_log=on_log, video_filter=video_filter)
+    return (candidate if usable else None), usable
+
+
+def decoder_execution_failure(error):
+    """Recognize explicit decoder failures, not ordinary encoder or mux errors.
+
+    Called only after a failed FFmpeg run using a selected input decoder.
+    Warnings in successful runs do not trigger retries.
+    """
+    import re
+    message = str(error).lower()
+    # Do not retry disk/IO failures as decoder failures.
+    if any(token in message for token in ('no space left', 'disk full', 'permission denied',
+                                           'error writing', 'error muxing', 'failed to write')):
+        return False
+    if any(token in message for token in ('error opening decoder', 'error initializing decoder',
+                                           'failed to initialize decoder', 'could not open decoder',
+                                           'error submitting packet to decoder', 'error while decoding',
+                                           'no device available for decoder', 'decoding failed')):
+        return True
+    # FFmpeg's dec: context is distinct from the output enc: context even
+    # when QSV decoder and encoder have exactly the same codec name.
+    return bool(re.search(r'\[dec:[^\]\n]+\]\s*(?:\[(?:error|fatal)\]|(?:error|failed))', message))
+
 
 def smoke_test(ffmpeg, encoder, *, seconds=1):
     # Smoke test verifies real usability; a driver can still fail for other resolutions/profiles.

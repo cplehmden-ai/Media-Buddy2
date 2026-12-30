@@ -42,6 +42,7 @@ def _classify(path, size, mtime):
 
 def kind(path):
     p=Path(path)
+    if p.name.casefold()=='folder.jpg': return None
     if p.suffix.lower() in RAW_EXT: return 'raw'
     try:
         st=p.stat()

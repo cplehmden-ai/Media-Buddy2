@@ -30,6 +30,7 @@ import requests
 from translation_manager import translate_plot
 from api_keys import get_api_key
 import xml.etree.ElementTree as ET
+import nfo_reader
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -200,23 +201,11 @@ def parse_v1_args(argv: list[str]) -> dict[str, str]:
 
 
 def read_tvshow_nfo_tolerant(nfo: Path):
-    """Parse NFO in memory; recover bare ampersands without modifying the file."""
+    """Read classic NFO syntax without rewriting the existing file."""
     try:
-        return ET.parse(nfo).getroot()
-    except ET.ParseError as first_error:
-        try:
-            original = nfo.read_text(encoding="utf-8-sig")
-            # Preserve valid XML entities, including numeric references.
-            repaired = re.sub(
-                r"&(?!#(?:[0-9]+|[xX][0-9A-Fa-f]+);|[A-Za-z_][A-Za-z0-9_.:-]*;)",
-                "&amp;", original
-            )
-            root = ET.fromstring(repaired)
-            print(f"[WARN] tvshow.nfo has invalid XML ({first_error}); "
-                  "bare '&' repaired in memory")
-            return root
-        except (OSError, UnicodeError, ET.ParseError) as exc:
-            raise ValueError(f"tvshow.nfo cannot be parsed: {exc}") from exc
+        return nfo_reader.parse(nfo).getroot()
+    except (OSError, UnicodeError, ET.ParseError) as exc:
+        raise ValueError(f"tvshow.nfo cannot be parsed: {exc}") from exc
 
 
 def find_tvdb_id_from_nfo(root: Path) -> int | None:

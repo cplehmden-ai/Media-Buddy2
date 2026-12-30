@@ -7,6 +7,7 @@ from __future__ import annotations
 import nfo_header
 from artwork_file_dialog import select_artwork_file
 from gui_i18n import _
+from log_text import display_message
 from postprocess_save_guard import can_autosave, report_save_failure
 
 from postprocess_entry import make_entry
@@ -19,6 +20,7 @@ import re
 import shutil
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import nfo_reader
 
 from PySide6.QtCore import Qt, QSettings, QSize, QThread, Signal, QTimer, QSignalBlocker
 from date_normalizer import normalize_date, InvalidDate
@@ -76,8 +78,7 @@ def read_series(path: Path):
     nfo = path / 'tvshow.nfo'
     if not nfo.is_file():
         raise FileNotFoundError(_('No tvshow.nfo found: {nfo}').format(nfo=nfo))
-    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-    tree = ET.parse(nfo, parser=parser)
+    tree = nfo_reader.parse(nfo, preserve_comments=True)
     if tree.getroot().tag != 'tvshow':
         raise ValueError(_('Unexpected NFO root element: {tag}').format(tag=tree.getroot().tag))
     return tree
@@ -161,7 +162,7 @@ def ensure_active_season_artwork(folder: Path, episode_files, patterns=None):
         nfo = media.with_suffix('.nfo')
         if nfo.is_file():
             try:
-                root = ET.parse(nfo).getroot()
+                root = nfo_reader.parse(nfo).getroot()
                 if root.tag == 'episodedetails':
                     value = (root.findtext('season') or '').strip()
                     if value.isdigit():
@@ -331,6 +332,8 @@ class SeriesEditorCanvas(QWidget):
         self.tag.setEnabled(True)
         self.back = QPushButton(_('Back'), self)
         self.back.clicked.connect(owner.leave)
+        self.to_library = QPushButton(_('Transfer all to library'), self)
+        self.to_library.clicked.connect(owner.transfer_to_library)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -341,7 +344,8 @@ class SeriesEditorCanvas(QWidget):
         meta_x = margin + list_w + gap
         art_x = meta_x + meta_w + gap
         art_w = max(220, w - art_x - margin)
-        self.list.setGeometry(margin, margin, list_w, h - 2 * margin)
+        self.list.setGeometry(margin, margin, list_w, max(0, h - 2 * margin - 36))
+        self.to_library.setGeometry(margin, h - margin - 30, list_w, 30)
 
         # Banner starts over the right-hand part of the metadata area.
         banner_h = max(72, min(118, int(h * .17)))
@@ -564,6 +568,9 @@ class EpisodeEditor(QWidget):
             button.setMinimumWidth(0)
             buttons.addWidget(button)
         right_layout.addLayout(buttons)
+        self.to_library = QPushButton(_('Transfer all to library'))
+        right_layout.addWidget(self.to_library)
+        self.to_library.clicked.connect(self.owner.transfer_to_library)
         main.addWidget(right, 1, 3)
         self.list.currentRowChanged.connect(self.switch_episode)
         self.list.itemDoubleClicked.connect(self.play_selected_episode)
@@ -593,7 +600,7 @@ class EpisodeEditor(QWidget):
     def nfo_path(self, file):
         return file.with_suffix('.nfo')
 
-    def save_episode(self):
+    def save_episode(self, strict=False):
         if self.current_file is None or self.current_tree is None:
             return True
         root = self.current_tree.getroot()
@@ -624,7 +631,7 @@ class EpisodeEditor(QWidget):
             node.text = self.plot.toPlainText()
             dest = self.nfo_path(self.current_file)
             if not can_autosave(self, dest, self.owner.report_status):
-                return True
+                return not strict
             tmp = dest.with_suffix('.nfo.tmp')
             try:
                 nfo_header.write(self.current_tree, tmp)
@@ -658,11 +665,11 @@ class EpisodeEditor(QWidget):
                 QMessageBox.warning(self,_('Invalid date'),_('{date_warning}\nThe existing date is preserved.').format(date_warning=date_warning))
             elif not rename_warning:
                 self.owner.report_status(f'Gespeichert: {self.nfo_path(self.current_file).name}')
-            return True
+            return not (strict and rename_warning)
         except (OSError,ValueError,ET.ParseError) as exc:
             self.owner.report_status(_('Episode NFO could not be saved: {exc}').format(exc=exc))
             report_save_failure(self, self.nfo_path(self.current_file), exc, _('Save error'))
-            return True
+            return not strict
 
     def switch_episode(self,row):
         if self.busy:
@@ -688,8 +695,7 @@ class EpisodeEditor(QWidget):
             self.owner.report_status(_('No episode NFO: {nfo_name}').format(nfo_name=nfo.name))
             return
         try:
-            parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
-            tree = ET.parse(nfo,parser=parser)
+            tree = nfo_reader.parse(nfo, preserve_comments=True)
             root = tree.getroot()
             if root.tag != 'episodedetails':
                 raise ValueError(_('Unexpected NFO element: {tag}').format(tag=root.tag))
@@ -870,6 +876,47 @@ class SeriesPostprocess(QWidget):
         self.canvas.episodes.clicked.connect(self.open_episodes)
         self.list.itemDoubleClicked.connect(self.open_selected_series)
 
+    def transfer_to_library(self):
+        if self.folder is None:
+            return
+        api = getattr(self.window(), 'http_api', None)
+        if api is None:
+            QMessageBox.warning(self, _('Transfer to library'), _('Enable the HTTP API in integration settings first.'))
+            return
+        if self.episode_editor._thumb_workers or (self.tag_worker is not None and self.tag_worker.isRunning()):
+            QMessageBox.warning(self, _('Transfer to library'), _('Wait until the current artwork or tagging job is finished.'))
+            return
+        if not self.save_current(strict=True) or (
+                self.pages.currentIndex()==2 and not self.episode_editor.save_episode(strict=True)):
+            QMessageBox.warning(self, _('Transfer to library'), _('Save the metadata successfully before transferring.'))
+            return
+        try:
+            from series_library_dialog import SeriesLibraryDialog
+            from series_library_batch import compatible
+            from library_transfer_setup import prepare_transfer
+            selected=prepare_transfer(api,self,compatible)
+            if selected is None:return
+            client,resources=selected
+            try:
+                dialog=SeriesLibraryDialog(api,client['client_id'],self.folder,media_patterns(),self,resources=resources)
+                dialog.exec()
+            finally:resources.finish()
+        except (OSError,ValueError,RuntimeError,ET.ParseError) as exc:
+            QMessageBox.warning(self,_('Transfer to library'),display_message(exc))
+            return
+        # The worker may have removed the currently displayed episode. Clear
+        # stale editor state before reloading the remaining work, never autosave
+        # to a moved NFO.
+        self.episode_editor.current_file=None
+        self.episode_editor.current_tree=None
+        self.current=None;self.tree=None
+        self.open_folder(folder_override=str(self.folder))
+        if dialog.result_message:
+            host=self.window()
+            if hasattr(host,'set_work_status'):
+                host.set_work_status('done')
+                host.set_work_status('log',dialog.result_message)
+
     def open_selected_series(self, item):
         # Only act on the item actually loaded by the selection handler.
         row = self.list.row(item)
@@ -958,16 +1005,16 @@ class SeriesPostprocess(QWidget):
         values['plot'] = self.plot.toPlainText()
         return values
 
-    def save_current(self):
+    def save_current(self, strict=False):
         if self.current is None or self.tree is None:
             return True
         dest = self.current / 'tvshow.nfo'
         if not can_autosave(self, dest, self.report_status):
-            return True
+            return not strict
         try:
             date_warning = write_series(self.current, self.tree, self.values())
             if date_warning:
-                _('{date_warning} – date unchanged, remaining metadata saved.').format(date_warning=date_warning)
+                message = _('{date_warning} – date unchanged, remaining metadata saved.').format(date_warning=date_warning)
                 self.report_status(message)
                 QMessageBox.warning(self, _('Invalid date'),
                     _('{date_warning}\n\nThe existing date in the NFO is preserved. Other changes were saved and editing can continue.').format(date_warning=date_warning))
@@ -977,7 +1024,7 @@ class SeriesPostprocess(QWidget):
         except (OSError, ValueError, ET.ParseError) as exc:
             self.report_status(_('NFO could not be saved: {exc}').format(exc=exc))
             report_save_failure(self, dest, exc, _('Could not save NFO'))
-            return True
+            return not strict
 
     def restore_series_selection(self, row):
         """Keep the list selection consistent with the displayed series."""

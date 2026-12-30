@@ -12,9 +12,10 @@ import subprocess
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+import nfo_reader
 
 EXTENSIONS = {'.mkv', '.mk3d'}
-EPISODE_END = re.compile(rb'</episodedetails\s*>', re.I)
+EPISODE_END = re.compile(r'</episodedetails\s*>', re.I)
 
 
 @dataclass(frozen=True)
@@ -40,17 +41,17 @@ def _id(root: ET.Element, kind: str) -> str:
 
 def _nfo(path: Path, *, legacy_first: bool = False) -> ET.Element:
     if not legacy_first:
-        return ET.parse(path).getroot()
+        return nfo_reader.parse(path).getroot()
     # Legacy multi-episode NFO has multiple top-level roots. Stop after the
     # first closing episodedetails; no subsequent malformed XML is examined.
-    data = path.read_bytes()
+    data = nfo_reader.read_text(path)
     match = EPISODE_END.search(data)
     if not match:
-        return ET.fromstring(data)
-    start = re.search(rb'<episodedetails(?:\s[^>]*)?>', data, re.I)
+        return nfo_reader.fromstring(data)
+    start = re.search(r'<episodedetails(?:\s[^>]*)?>', data, re.I)
     if not start or start.start() >= match.start():
         raise ValueError('First episodedetails element not found')
-    return ET.fromstring(data[start.start():match.end()])
+    return nfo_reader.fromstring(data[start.start():match.end()])
 
 
 def _simple(tag: ET.Element, name: str, value: str) -> None:

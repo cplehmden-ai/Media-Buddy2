@@ -7,6 +7,7 @@ import nfo_header
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
+import nfo_reader
 import requests
 from datetime import datetime
 from version import FILE_VERSION
@@ -72,14 +73,14 @@ def _xml_if_missing(path, root, fields, placeholder=False):
     existing = None
     if path.exists():
         try:
-            existing = path.read_text(encoding='utf-8-sig')
-        except OSError as exc:
+            existing = nfo_reader.read_text(path)
+        except (OSError, UnicodeError) as exc:
             _log('WARNING: cannot read existing NFO:', path, exc)
             return
         if PLACEHOLDER_MARKER not in existing:
             return
         try:
-            if ET.fromstring(existing).tag != root:
+            if nfo_reader.fromstring(existing).tag != root:
                 _log('WARNING: unexpected NFO root; keeping:', path)
                 return
         except ET.ParseError:
@@ -509,7 +510,7 @@ def process_combined_artist(display_name, members, central_root, opts, local_art
         source = folder / 'artist.nfo'
         if source.is_file():
             try:
-                biography = (ET.parse(source).getroot().findtext('biography') or '').strip()
+                biography = (nfo_reader.parse(source).getroot().findtext('biography') or '').strip()
             except (ET.ParseError, OSError) as exc:
                 _log('WARNING: member biography unavailable:', source, exc)
         sections.append(name + ('\n\n' + biography if biography else ''))

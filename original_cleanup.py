@@ -39,7 +39,7 @@ def load():
         return {'files': []}
     data = json.loads(LIST_PATH.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or not isinstance(data.get('files'), list):
-        raise ValueError('Ungültige Löschliste')
+        raise ValueError('Invalid deletion list')
     return data
 
 
@@ -55,14 +55,14 @@ def cleanup():
             # The output may have been renamed or moved by the scraper.
             # Output validation belongs to add_success, not deletion.
             if not src.is_file():
-                raise ValueError('Quellpfad ist keine Datei')
+                raise ValueError('Source path is not a file')
             stat = src.stat()
             if 'resolved_source' not in item:
                 raise ValueError('Legacy cleanup list: run processing again before deleting')
             if str(src.resolve()) != item['resolved_source'] or (stat.st_dev, stat.st_ino) != (item['dev'], item['ino']):
                 raise ValueError('Source link or file identity changed')
             if stat.st_size != item['size'] or stat.st_mtime_ns != item['mtime_ns']:
-                raise ValueError('Quelldatei seit der Verarbeitung verändert')
+                raise ValueError('Source file changed since processing')
             src.unlink()
             result['deleted'] += 1
         except Exception as exc:
@@ -73,7 +73,7 @@ def cleanup():
     log = LIST_PATH.parent / 'Log' / 'original_cleanup.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('a', encoding='utf-8') as f:
-        f.write(f"{datetime.now().isoformat(timespec='seconds')} gelöscht={result['deleted']} fehlend={result['missing']} Fehler={len(result['errors'])}\n")
+        f.write(f"{datetime.now().isoformat(timespec='seconds')} deleted={result['deleted']} missing={result['missing']} errors={len(result['errors'])}\n")
         for path, error in result['errors']:
-            f.write(f'  FEHLER: {path}: {error}\n')
+            f.write(f'  ERROR: {path}: {error}\n')
     return result

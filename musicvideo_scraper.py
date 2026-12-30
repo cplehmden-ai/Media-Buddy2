@@ -17,6 +17,7 @@ import html
 import re
 import sys
 import xml.etree.ElementTree as ET
+import nfo_reader
 from pathlib import Path
 import requests
 from config_manager import ConfigManager, ConfigError
@@ -453,7 +454,7 @@ def _artist_nfo_mbids(folder):
     if not nfo.is_file():
         return set()
     try:
-        root = ET.parse(nfo).getroot()
+        root = nfo_reader.parse(nfo).getroot()
     except (ET.ParseError, OSError) as exc:
         print(f'[ARTIST FOLDER WARN] Cannot read {nfo}: {exc}')
         return set()

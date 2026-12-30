@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QProgressBar, QMes
 from system_actions import available_actions, perform_action
 from wizard_page import ContrastProgressBar
 from activity_log import event as activity_event
-from gui_i18n import _, navigation_label, stage_label
+from gui_i18n import _, navigation_label, stage_label, english_navigation_label
 
 ACTION_LABELS = {'none':_('Do nothing'), 'postprocess':_('Open post-processing'),
                  'exit':_('Exit program'), 'standby':_('Standby'),
@@ -169,7 +169,7 @@ def _power_countdown(page, action):
             timer.stop()
             dialog.accept()
             try:
-                activity_event(f'{page.kind}: Endaktion {action}')
+                activity_event(f'{english_navigation_label(page.kind)}: End action {action}')
                 perform_action(action)
             except Exception as exc:
                 QMessageBox.critical(page,_('System action failed'),str(exc))

@@ -54,7 +54,7 @@ def destination_for_tags(path, tags, patterns):
     return path.with_name(safe_name(name)+path.suffix)
 
 
-def destination_for_single_artist(path, tags, patterns):
+def destination_for_single_artist(path, tags, patterns, old_tags=None, root=None):
     """Place loose tracks in their tagged artist's sibling folder only.
 
     Album tracks are managed by album postprocessing; never move them here.
@@ -76,4 +76,14 @@ def destination_for_single_artist(path, tags, patterns):
     name = safe_name(name)
     if path.parent.name.casefold() == name.casefold():
         return path
+    # Only replace an actual artist folder. A loose song in a user category
+    # belongs INSIDE that category, not beside it. With no trustworthy
+    # previous artist identity, retain the current folder rather than guess.
+    if root is not None and path.parent.resolve()==Path(root).resolve():
+        return path
+    if old_tags is not None:
+        from music_album_scraper import artist_directory_matches
+        old_artist=str(old_tags.get('albumartist') or old_tags.get('artist') or '').strip()
+        if not artist_directory_matches(path.parent,old_artist,{'artist_folder_pattern':pattern}):
+            return path
     return path.parent.parent / name / path.name

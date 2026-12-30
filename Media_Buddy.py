@@ -19,19 +19,21 @@ from music_track_postprocess import MusicTrackPostprocess
 from other_video_postprocess import OtherVideoPostprocess
 from video_test_page import VideoTestPage
 from global_settings_page import GlobalSettingsPage
-from gui_i18n import _, save_languages, load_languages, available_gui_languages, navigation_label, stage_label
+from gui_i18n import _, save_languages, load_languages, available_gui_languages, navigation_label, stage_label, english_navigation_label, install_qt_translation
 from configuration_bootstrap import ensure_configuration
 from batch_settings import SettingsError
-from configuration_store import load_raw
+from configuration_store import load_raw, update_values, ConfigurationError
+from log_manager import debug_logging_enabled
 from activity_log import event as activity_event
+from version import FILE_VERSION
 
 try:
     from PySide6.QtCore import Qt, QRect, QSettings, QTimer, QProcess, qInstallMessageHandler
-    from PySide6.QtGui import QAction, QPixmap, QPainter, QLinearGradient, QColor
+    from PySide6.QtGui import QIcon, QAction, QPixmap, QPainter, QLinearGradient, QColor
     from PySide6.QtWidgets import (
         QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
         QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
-        QComboBox, QGridLayout, QGroupBox, QDialog, QTextBrowser, QDialogButtonBox,
+        QComboBox, QGridLayout, QGroupBox, QDialog, QTextBrowser, QDialogButtonBox, QCheckBox,
     )
 except ImportError as exc:
     raise SystemExit("PySide6 fehlt. Bitte installieren: python -m pip install PySide6") from exc
@@ -42,11 +44,11 @@ LOGO = ROOT / "assets" / "media_buddy_v2_header.png"
 # Vorläufige Menüstruktur. Die tatsächlichen Funktionen folgen in späteren Tests.
 SECTIONS = {
     "Assistenten": ["Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung", "Foto-Aufarbeitung", "Globale Aufarbeitung"],
-    "Bearbeitung": ["Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Musik kodieren"],
-    "Metadaten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten"],
+    "Bearbeitung": ["Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Video-Qualitätstest", "Musik kodieren"],
+    "Metadaten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Fotos", "Metadaten vorbereiten"],
     "Nacharbeiten": ["Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Fotos", "Videos-Test"],
-    "Hilfsmittel": ["Werkzeuge"],
-    "Einstellungen": ["Allgemein", "Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools"],
+    "Hilfsmittel": ["Multi-Episoden-NFO konvertieren", "Verwaiste NFO suchen", "MKV-Inhalte extrahieren", "MediaStub erstellen", "EXIF-Daten übertragen", "Videos reparieren"],
+    "Einstellungen": ["Allgemein", "Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools", "Integration"],
 }
 
 
@@ -157,11 +159,22 @@ class LanguageSettingsPage(QWidget):
         apply_all = QPushButton(_('Apply to all'))
         apply_all.clicked.connect(self.set_all)
         grid.addWidget(apply_all, len(labels), 2)
+        grid.addWidget(QLabel(_('The language change takes effect after restarting the program.')), len(labels)+1, 0, 1, 3)
+        layout.addWidget(group)
+
+        logging_group = QGroupBox(_('Logging'))
+        logging_layout = QVBoxLayout(logging_group)
+        self.debug_log = QCheckBox(_('Enable debug logging'))
+        self.debug_log.setChecked(debug_logging_enabled(root=ROOT))
+        self.debug_log.setToolTip(_('Save detailed diagnostic information. Warnings and errors are always logged.'))
+        logging_layout.addWidget(self.debug_log)
+        layout.addWidget(logging_group)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
         save = QPushButton(_('Save settings'))
         save.clicked.connect(self.save)
-        grid.addWidget(save, len(labels)+1, 2)
-        grid.addWidget(QLabel(_('The language change takes effect after restarting the program.')), len(labels)+2, 0, 1, 3)
-        layout.addWidget(group)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
         layout.addStretch()
 
     def set_all(self):
@@ -175,7 +188,12 @@ class LanguageSettingsPage(QWidget):
     def save(self):
         try:
             save_languages({key: combo.currentData() for key, combo in self.fields.items()})
-        except OSError as exc:
+            enabled = self.debug_log.isChecked()
+            if enabled != debug_logging_enabled(root=ROOT):
+                update_values(ROOT / 'Media-Buddy.json', {'Logging.Debug': enabled})
+            from activity_log import set_debug_logging
+            set_debug_logging(enabled)
+        except (OSError, ConfigurationError) as exc:
             QMessageBox.critical(self, _('Save failed'), str(exc))
             return
         if self.fields['gui'].currentData() != self._gui_language_at_open:
@@ -205,6 +223,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(790, 550)
         self._active_section = "Assistenten"
         self._active_page = "Serien-Aufarbeitung"
+        self.http_api = None
+        self.mqtt_service = None
         self._nav_buttons = {}
         self._sub_buttons = {}
 
@@ -267,6 +287,7 @@ class MainWindow(QMainWindow):
         self.wizard_pages = {}
         self.language_page = None
         self.global_settings_page = None
+        self.integration_page = None
         self.wizard_slot = QVBoxLayout()
         self.wizard_slot.setContentsMargins(0, 0, 0, 0)
         content_layout.addLayout(self.wizard_slot, 1)
@@ -346,6 +367,17 @@ class MainWindow(QMainWindow):
         if editor is not None:
             editor.open_folder(folder_override=str(target))
 
+    def open_photo_postprocess_for_folder(self, folder):
+        target = Path(folder).expanduser()
+        if not target.is_dir():
+            QMessageBox.warning(self, _('Post-processing'), _('Destination folder does not exist: {target}').format(target=target))
+            return
+        self.select_section('Nacharbeiten', initial_page='Fotos')
+        editor = self.wizard_pages.get('Nacharbeiten/Fotos')
+        if editor is not None:
+            editor.folder_edit.setText(str(target))
+            editor.open_folder()
+
     def open_music_postprocess_for_folder(self, folder):
         target = Path(folder).expanduser()
         if not folder or not target.is_dir():
@@ -394,14 +426,17 @@ class MainWindow(QMainWindow):
             editor = self.wizard_pages.get("Nacharbeiten/Sonstige Videos")
             if editor is not None and not editor.save_current():
                 return
-        activity_event(f"Bereich geöffnet: {self._active_section} / {page}")
-        if getattr(self, '_active_page', None) != page or getattr(self, '_last_status_section', None) != self._active_section:
+        activity_event(f"Page opened: {english_navigation_label(self._active_section)} / {english_navigation_label(page)}", "DEBUG")
+        page_changed = getattr(self, '_active_page', None) != page or getattr(self, '_last_status_section', None) != self._active_section
+        if page_changed:
             self._status_text = _('Idle')
             self._file_started = None
             self._last_progress = {}
             self._refresh_status()
         self._last_status_section = self._active_section
         self._active_page = page
+        if self.http_api is not None:
+            self.http_api.state.set_view(self._active_section, page, reset=page_changed)
         # Persist the last visited module immediately, not only at shutdown.
         settings = QSettings("BuddyTools", "Media-Buddy-V2")
         settings.setValue("gui/last_main_tab", self._active_section)
@@ -413,17 +448,61 @@ class MainWindow(QMainWindow):
             if item.widget():
                 item.widget().hide()
                 item.widget().setParent(None)
+        is_integration = self._active_section == "Einstellungen" and page == "Integration"
         is_languages = self._active_section == "Einstellungen" and page == "Allgemein"
         is_global_settings = self._active_section == "Einstellungen" and page in (
             "Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools")
-        is_wizard = (self._active_section == "Assistenten" and page in ("Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung")) or (self._active_section == "Bearbeitung" and page in ("Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Musik kodieren"))
-        self.heading.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten")))
-        self.description.setVisible(not is_wizard and not is_languages and not is_global_settings and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Metadaten vorbereiten")))
+        is_wizard = (self._active_section == "Assistenten" and page in ("Serien-Aufarbeitung", "Spielfilme-Aufarbeitung", "Musikvideo-Aufarbeitung", "Video-Aufarbeitung", "Audio-Aufarbeitung")) or (self._active_section == "Bearbeitung" and page in ("Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen", "Video-Qualitätstest", "Musik kodieren"))
+        is_converter = self._active_section == "Hilfsmittel" and page in ("Multi-Episoden-NFO konvertieren", "Verwaiste NFO suchen", "MKV-Inhalte extrahieren", "MediaStub erstellen", "EXIF-Daten übertragen", "Videos reparieren")
+        self.heading.setVisible(not is_converter and not is_wizard and not is_languages and not is_global_settings and not is_integration and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Fotos", "Metadaten vorbereiten")))
+        self.description.setVisible(not is_converter and not is_wizard and not is_languages and not is_global_settings and not is_integration and not (self._active_section == "Metadaten" and page in ("Serien", "Spielfilme", "Musikvideos", "Sonstige Videos", "Musik", "Fotos", "Metadaten vorbereiten")))
+        if is_converter and page == "Videos reparieren":
+            key = "Hilfsmittel/VideoRepair"
+            if key not in self.wizard_pages:
+                from video_repair_page import VideoRepairPage
+                self.wizard_pages[key] = VideoRepairPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        elif is_converter and page == "EXIF-Daten übertragen":
+            key = "Hilfsmittel/ExifTransfer"
+            if key not in self.wizard_pages:
+                from exif_transfer_page import ExifTransferPage
+                self.wizard_pages[key] = ExifTransferPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        elif is_converter and page == "MediaStub erstellen":
+            key = "Hilfsmittel/MediaStub"
+            if key not in self.wizard_pages:
+                from mediastub_page import MediaStubPage
+                self.wizard_pages[key] = MediaStubPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        elif is_converter and page == "MKV-Inhalte extrahieren":
+            key = "Hilfsmittel/MkvExtract"
+            if key not in self.wizard_pages:
+                from mkv_extract_page import MkvExtractPage
+                self.wizard_pages[key] = MkvExtractPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        elif is_converter and page == "Verwaiste NFO suchen":
+            key = "Hilfsmittel/OrphanNFO"
+            if key not in self.wizard_pages:
+                from orphan_nfo_page import OrphanNfoPage
+                self.wizard_pages[key] = OrphanNfoPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        elif is_converter:
+            key = "Hilfsmittel/Converter"
+            if key not in self.wizard_pages:
+                from multi_episode_page import MultiEpisodePage
+                self.wizard_pages[key] = MultiEpisodePage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
         if self._active_section == "Metadaten" and page == "Metadaten vorbereiten":
             key = "Metadaten/Metadaten vorbereiten"
             if key not in self.wizard_pages:
                 from metadata_prepare_page import MetadataPreparePage
                 self.wizard_pages[key] = MetadataPreparePage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
+        if self._active_section == "Metadaten" and page == "Fotos":
+            from photo_rename_page import PhotoRenamePage
+            key = "Metadaten/Fotos"
+            if key not in self.wizard_pages:
+                self.wizard_pages[key] = PhotoRenamePage()
             self.wizard_slot.addWidget(self.wizard_pages[key])
         if self._active_section == "Metadaten" and page == "Musik":
             key = "Metadaten/Musik"
@@ -478,6 +557,11 @@ class MainWindow(QMainWindow):
             if key not in self.wizard_pages:
                 self.wizard_pages[key] = VideoTestPage()
             self.wizard_slot.addWidget(self.wizard_pages[key])
+        if self._active_section == "Bearbeitung" and page == "Video-Qualitätstest":
+            from quality_test_page import QualityTestPage
+            key = "Bearbeitung/Video-Qualitätstest"
+            if key not in self.wizard_pages: self.wizard_pages[key] = QualityTestPage()
+            self.wizard_slot.addWidget(self.wizard_pages[key])
         if self._active_section == "Bearbeitung" and page == "Musik kodieren":
             key = "Bearbeitung/Musik kodieren"
             if key not in self.wizard_pages:
@@ -504,7 +588,7 @@ class MainWindow(QMainWindow):
                 from music_wizard_page import MusicWizardPage
                 self.wizard_pages[key] = MusicWizardPage()
             self.wizard_slot.addWidget(self.wizard_pages[key])
-        if is_wizard and page != "Musik kodieren" and page != "Audio-Aufarbeitung":
+        if is_wizard and page not in ("Musik kodieren", "Audio-Aufarbeitung", "Video-Qualitätstest"):
             kind = page if page in ("Recode", "Remux", "Audio-Normalisieren", "Videos zusammenfügen") else "Serien" if page == "Serien-Aufarbeitung" else "Musikvideos" if page == "Musikvideo-Aufarbeitung" else "Sonstige Videos" if page == "Video-Aufarbeitung" else "Spielfilme"
             if kind not in self.wizard_pages:
                 self.wizard_pages[kind] = RecodePage() if kind == "Recode" else RemuxPage() if kind == "Remux" else AudioNormalizePage() if kind == "Audio-Normalisieren" else AppendPage() if kind == "Videos zusammenfügen" else WizardPage(kind)
@@ -520,6 +604,12 @@ class MainWindow(QMainWindow):
                      "Dateinamen": 3, "Audio": 4, "Grafiken": 6, "Tools": 5}[page]
             self.global_settings_page.pages.setCurrentIndex(index)
             self.wizard_slot.addWidget(self.global_settings_page)
+        if is_integration:
+            if self.integration_page is None:
+                from api_integration_page import APIIntegrationPage
+                self.integration_page = APIIntegrationPage(lambda: self.http_api,
+                    mqtt_getter=lambda: self.mqtt_service)
+            self.wizard_slot.addWidget(self.integration_page)
         # Cached pages are hidden and detached during navigation.  After
         # reparenting, explicitly show EVERY selected page (not just editors).
         # Otherwise wizard, processing and metadata pages stay invisible on
@@ -568,11 +658,32 @@ class MainWindow(QMainWindow):
             self._last_progress = {}
             self._status_text = _('Idle')
         self._refresh_status()
+        if self.http_api is not None:
+            try:
+                self.http_api.state.update_work(kind, value, index, total)
+            except (TypeError, ValueError, OverflowError) as exc:
+                activity_event(f"HTTP API status update: {exc}", "WARN")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "_status_left"):
             self._refresh_status()
+
+    def _update_mqtt_work(self):
+        # This is a separate GUI-thread timer; HTTP and the status bar continue
+        # to work unchanged. The MQTT worker only sees a plain data snapshot.
+        if self.mqtt_service is not None:
+            try:
+                from mqtt_work_status import collect_work
+                self.mqtt_service.set_work(collect_work(self, navigation_label, _))
+            except Exception:
+                # A telemetry problem must never interrupt media processing.
+                # Preserve the last snapshot rather than incorrectly reporting idle.
+                if not getattr(self, '_mqtt_work_error', False):
+                    activity_event("MQTT work status update failed", "WARN")
+                self._mqtt_work_error = True
+            else:
+                self._mqtt_work_error = False
 
     def _music_track_scrape_status(self, message):
         self._status_text = message
@@ -624,15 +735,15 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
-            activity_event("Originale löschen: abgebrochen")
+            activity_event("Delete originals: cancelled")
             return
-        activity_event(f"Originale löschen: bestätigt ({len(entries)} Dateien)")
+        activity_event(f"Delete originals: confirmed ({len(entries)} files)")
         try:
             result = cleanup()
         except Exception as exc:
             QMessageBox.critical(self, _('Delete originals'), _('Deletion failed:\n{exc}').format(exc=exc))
             return
-        activity_event("Originale löschen: abgeschlossen; gelöscht={}; fehlend={}; Fehler={}".format(result["deleted"], result["missing"], len(result["errors"])))
+        activity_event("Delete originals: completed; deleted={}; missing={}; errors={}".format(result["deleted"], result["missing"], len(result["errors"])))
         summary = _('Deleted: {deleted}\nAlready removed: {missing}\nNot deleted: {errors}').format(deleted=result['deleted'], missing=result['missing'], errors=len(result['errors']))
         if result['errors']:
             summary += '\n\n' + _('Remove manually:') + '\n' + '\n'.join(
@@ -647,7 +758,7 @@ class MainWindow(QMainWindow):
         dialog = QDialog(self)
         dialog.setWindowTitle(_('About Media-Buddy V2'))
         dialog.setMinimumSize(590, 475)
-        dialog.resize(660, 555)
+        dialog.resize(660, 635)
         layout = QVBoxLayout(dialog)
         browser = QTextBrowser(dialog)
         browser.setOpenExternalLinks(True)
@@ -656,11 +767,13 @@ class MainWindow(QMainWindow):
         def link(name, url):
             return f'<a href="{escape(url, quote=True)}">{escape(name)}</a>'
         description = (
-            _('Media-Buddy V2 organizes, converts and prepares movies, TV series, music videos and other videos for media libraries such as Kodi.')
+            _('Media-Buddy V2 is a cross-platform application for processing, organizing and managing videos, music and photos. It offers extensive features for media conversion, metadata and artwork management, photo editing, and the digitization and restoration of photographic film and negatives. Media can also be prepared for media libraries such as Kodi.')
         )
         source_title = _('Online metadata and artwork sources')
         tools_title = _('External tools')
         developer = _('Developed by')
+        version_title = _('Version')
+        ai_title = _('AI models')
         sources = [
             ("TheTVDB", "https://thetvdb.com/"),
             ("The Movie Database (TMDB)", "https://www.themoviedb.org/"),
@@ -674,9 +787,15 @@ class MainWindow(QMainWindow):
         tools = [
             ("FFmpeg", "https://ffmpeg.org/"),
             ("MKVToolNix", "https://mkvtoolnix.download/"),
-            ("ImageMagick", "https://imagemagick.org/"),
             ("yt-dlp", "https://github.com/yt-dlp/yt-dlp"),
             ("mpv", "https://mpv.io/"),
+            ("dovi_tool", "https://github.com/quietvoid/dovi_tool"),
+            ("hdr10plus_tool", "https://github.com/quietvoid/hdr10plus_tool"),
+            ("ExifTool", "https://exiftool.org/"),
+        ]
+        ai_models = [
+            ("Spotless Film", "https://github.com/dmitrizzle/spotless-film"),
+            ("Deep Image Orientation Detection", "https://github.com/duartebarbosadev/deep-image-orientation-detection"),
         ]
         tmdb_note = (
             _('This product uses the TMDB API but is not endorsed or certified by TMDB.')
@@ -684,6 +803,7 @@ class MainWindow(QMainWindow):
         html = (
             '<div style="font-family:Segoe UI,Arial,sans-serif;color:#273345;font-size:13px;">'
             '<h2 style="margin-top:0;color:#193b5a;">Media-Buddy V2</h2>'
+            f'<p><b>{escape(version_title)}:</b> {escape(FILE_VERSION)}</p>'
             f'<p>{escape(description)}</p>'
             f'<p><b>{escape(developer)}:</b> {link("Lehmden", "https://buddytools.de/media-buddy-v2/")}</p>'
             f'<h3 style="color:#193b5a;">{escape(source_title)}</h3>'
@@ -691,6 +811,8 @@ class MainWindow(QMainWindow):
             f'<p style="font-size:11px;color:#536475;">{escape(tmdb_note)}</p>'
             f'<h3 style="color:#193b5a;">{escape(tools_title)}</h3>'
             '<p>' + ' &nbsp;·&nbsp; '.join(link(n, u) for n, u in tools) + '</p>'
+            f'<h3 style="color:#193b5a;">{escape(ai_title)}</h3>'
+            '<p>' + ' &nbsp;·&nbsp; '.join(link(n, u) for n, u in ai_models) + '</p>'
             '</div>'
         )
         browser.setHtml(html)
@@ -749,7 +871,7 @@ class MainWindow(QMainWindow):
             write_settings(path, data)
         except (OSError, ValueError, TypeError) as exc:
             QMessageBox.warning(self, _('Save failed'), str(exc))
-        activity_event("Hauptfenster geschlossen")
+        activity_event("Main window closed")
         super().closeEvent(event)
 
 
@@ -937,15 +1059,17 @@ def main():
         try:
             start_activity(ROOT)
             for error in errors:
-                activity_event(f'Logarchivierung: {error}', 'WARN')
+                activity_event(f'Log archiving: {error}', 'WARN')
         except OSError as exc:
-            print(f'[WARN] Allgemeines Log nicht verfügbar: {exc}', file=sys.stderr)
+            print(f'[WARN] Activity log unavailable: {exc}', file=sys.stderr)
     else:
         print('[WARN] Vorheriges allgemeines Log konnte nicht archiviert werden.', file=sys.stderr)
     app = QApplication(sys.argv)
+    install_qt_translation(app)
     _install_qfont_diagnostics()
     app.aboutToQuit.connect(stop_activity)
     app.setApplicationName("Media-Buddy V2")
+    app.setWindowIcon(QIcon(str(ROOT / "assets" / "media_buddy_icon.png")))
     try:
         created = ensure_configuration(ROOT)
     except SettingsError as exc:
@@ -959,15 +1083,57 @@ def main():
     if created:
         message = (_('Setting up Media-Buddy V2.\nMissing configuration files were created with default settings.\nExisting settings are preserved.\n\n')
                    + '\n'.join(created))
-        activity_event(f"Konfiguration: neu erstellt: {', '.join(created)}")
+        activity_event(f"Configuration: newly created: {', '.join(created)}")
         dialog = QMessageBox(QMessageBox.Icon.Information,
                              _('Setting up Media-Buddy V2'), message,
                              QMessageBox.StandardButton.Ok)
         QTimer.singleShot(5000, dialog.accept)
         dialog.exec()
     window = MainWindow()
+    # Optional LAN API. Its worker threads access only the standalone state,
+    # never Qt widgets or the media processing engines.
+    try:
+        from media_buddy_api import MediaBuddyAPI
+        from source_catalog import SourceCatalog, FILE_NAME as SOURCE_CATALOG_FILE
+        window.http_api = MediaBuddyAPI.from_config(
+            load_raw(ROOT / "Media-Buddy.json").get("HttpAPI", {}),
+            source_catalog=SourceCatalog(ROOT / SOURCE_CATALOG_FILE, logger=activity_event))
+        if window.http_api is not None:
+            window.http_api.state.set_view(window._active_section, window._active_page)
+            app.aboutToQuit.connect(window.http_api.stop)
+            activity_event(f"HTTP API started: {window.http_api.url}")
+    except (OSError, ValueError) as exc:
+        activity_event(f"HTTP API could not start: {exc}", "WARN")
+        QMessageBox.warning(window, _('Configuration error'), f"HTTP API: {exc}")
+    else:
+        # A detached Windows GUI process may have no usable console stream.
+        # Neither writing nor flushing stdout is part of starting the API.
+        if window.http_api is not None and sys.stdout is not None:
+            try:
+                print(f"HTTP API: {window.http_api.url}", flush=True)
+            except (OSError, ValueError):
+                pass
+    # Independently optional outbound MQTT. Importing the service does not
+    # load Paho/keyring, and broker I/O always happens in background threads.
+    try:
+        from mqtt_service import MQTTService
+        window.mqtt_service = MQTTService.from_config(ROOT / "Media-Buddy.json",
+                                                     translate=_, logger=activity_event)
+        if window.mqtt_service is not None:
+            window._update_mqtt_work()
+            window.mqtt_service.start()
+            window._mqtt_work_timer = QTimer(window)
+            window._mqtt_work_timer.setInterval(1000)
+            window._mqtt_work_timer.timeout.connect(window._update_mqtt_work)
+            window._mqtt_work_timer.start()
+            app.aboutToQuit.connect(window._mqtt_work_timer.stop)
+            app.aboutToQuit.connect(window.mqtt_service.stop)
+    except Exception:
+        # Do not expose configuration/credential values or prevent the editor
+        # from starting because of an optional integration.
+        activity_event("MQTT configuration could not be loaded", "WARN")
     window.show()
-    activity_event("Hauptfenster bereit")
+    activity_event("Main window ready")
     _place_window(window, app)
     settings = QSettings("BuddyTools", "Media-Buddy-V2")
     if settings.value("gui/window_maximized", False, type=bool):

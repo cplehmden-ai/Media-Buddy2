@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -150,19 +151,64 @@ def _cancel_event():
     return getattr(_cancel_scope, 'event', None)
 
 
+
+def ffmpeg_diagnostic_lines(stderr, *, max_warnings=250):
+    """Stream useful FFmpeg warnings and per-stream summaries to the run log.
+
+    FFmpeg is invoked with level+info (level+verbose for HDR P7), so do not
+    confuse verbose diagnostics and codec initialization chatter with errors.
+    A noisy damaged file may emit many identical warnings; cap the repetitive
+    portion without hiding that more occurred. Always keep stream summaries.
+    """
+    warnings=0
+    omitted=0
+    last_omitted=None
+    for raw in stderr:
+        line=raw.strip()
+        if not line:continue
+        summary=bool(re.search(r'\b(?:Input|Output) stream #',line,re.I) and
+                     re.search(r'frames? (?:decoded|encoded)|packets? (?:read|muxed)|decode errors',line,re.I))
+        warning=bool(re.search(r'\[(?:warning|error|fatal|panic)\]',line,re.I))
+        # Some codec libraries print their own untagged warnings.
+        if not warning and not re.search(r'\[(?:info|verbose|debug|trace)\]',line,re.I):
+            warning=bool(re.search(r'\b(?:warning|error|failed|corrupt|non.monotonic|invalid)\b',line,re.I))
+        if summary:
+            yield '[FFmpeg stream] '+line
+        elif warning:
+            warnings+=1
+            if warnings<=max_warnings:yield '[FFmpeg warning] '+line
+            else:
+                omitted+=1
+                last_omitted=line
+    if omitted:
+        yield f'[FFmpeg warning] {omitted} further warning lines omitted; last: {last_omitted}'
+
+
+def ffmpeg_progress_summary(progress):
+    keys=('frame','dup_frames','drop_frames','out_time','speed','progress')
+    return '[FFmpeg progress] '+', '.join(f'{key}={progress[key]}' for key in keys if key in progress)
+
 def run_ffmpeg(tools: FFmpegTools, args: Sequence[str | os.PathLike[str]],
-               *, on_progress: Callable[[dict[str, str]], None] | None = None) -> None:
+               *, on_progress: Callable[[dict[str, str]], None] | None = None,
+               on_diagnostics: Callable[[str], None] | None = None,
+               timeout_seconds: float | None = None) -> None:
     """Execute FFmpeg; optional progress callback receives -progress key/value batches.
 
-    stderr is redirected to a temporary file to avoid pipe deadlocks and retain
-    the tail on failure. Callbacks run synchronously; callers must keep them fast.
+    stderr is redirected to a temporary file to avoid pipe deadlocks. If a
+    diagnostics callback is supplied, preserve warnings and stream summaries
+    even on exit 0. Callbacks run synchronously.
     """
     import tempfile
+    import time
     event = _cancel_event()
     if event is not None and event.is_set():
         raise FFmpegCancelled('FFmpeg cancelled before launch')
+    argv=[str(arg) for arg in args]
+    # Named levels make successful-process warnings reliably distinguishable.
+    if on_diagnostics and not any(arg in ('-loglevel','-v') for arg in argv):
+        argv=['-loglevel','level+info',*argv]
     command = [str(tools.ffmpeg), '-nostdin', '-hide_banner', '-nostats',
-               '-progress', 'pipe:1', *(str(arg) for arg in args)]
+               '-progress', 'pipe:1', *argv]
     with tempfile.TemporaryFile(mode='w+t', encoding='utf-8', errors='replace') as err:
         try:
             with subprocess.Popen(command, stdin=subprocess.DEVNULL,
@@ -172,21 +218,31 @@ def run_ffmpeg(tools: FFmpegTools, args: Sequence[str | os.PathLike[str]],
                 # The progress pipe can be silent for long periods. A daemon
                 # watchdog stops FFmpeg promptly even when no progress arrives.
                 finished = threading.Event()
+                timed_out = threading.Event()
+                deadline = (time.monotonic() + timeout_seconds
+                            if timeout_seconds is not None else None)
                 def watch_cancel():
-                    if event is None:
+                    if event is None and deadline is None:
                         return
                     while not finished.wait(0.1):
-                        if event.is_set():
+                        cancelled = event is not None and event.is_set()
+                        expired = deadline is not None and time.monotonic() >= deadline
+                        if cancelled or expired:
                             if process.poll() is None:
-                                process.terminate()
+                                if expired and not cancelled:
+                                    timed_out.set()
                                 try:
+                                    process.terminate()
                                     process.wait(timeout=3)
                                 except subprocess.TimeoutExpired:
                                     process.kill()
+                                except ProcessLookupError:
+                                    pass
                             return
                 watcher = threading.Thread(target=watch_cancel, daemon=True)
                 watcher.start()
                 progress: dict[str, str] = {}
+                last_progress: dict[str, str] = {}
                 assert process.stdout is not None
                 for line in process.stdout:
                     line = line.strip()
@@ -195,6 +251,7 @@ def run_ffmpeg(tools: FFmpegTools, args: Sequence[str | os.PathLike[str]],
                     key, value = line.split('=', 1)
                     progress[key] = value
                     if key == 'progress':
+                        last_progress=dict(progress)
                         if on_progress:
                             try:
                                 on_progress(dict(progress))
@@ -208,8 +265,21 @@ def run_ffmpeg(tools: FFmpegTools, args: Sequence[str | os.PathLike[str]],
                 watcher.join(timeout=1)
         except OSError as exc:
             raise FFmpegError(f'Cannot launch FFmpeg: {exc}') from exc
+        if on_diagnostics:
+            try:
+                if last_progress:on_diagnostics(ffmpeg_progress_summary(last_progress))
+                err.seek(0)
+                for line in ffmpeg_diagnostic_lines(err):
+                    on_diagnostics(line)
+            except Exception as exc:
+                # A logging callback must not turn a successfully finished
+                # encode into an encoding failure (or delete the output).
+                import sys
+                print(f'[FFmpeg warning] Diagnostics logging failed: {exc}',file=sys.stderr,flush=True)
         if event is not None and event.is_set():
             raise FFmpegCancelled('FFmpeg cancelled by user')
+        if timed_out.is_set():
+            raise FFmpegError(f'FFmpeg timed out after {timeout_seconds:g} seconds')
         if status:
             err.seek(0, os.SEEK_END)
             end = err.tell()

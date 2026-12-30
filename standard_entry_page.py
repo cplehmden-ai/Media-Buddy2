@@ -13,12 +13,13 @@ _START_STYLE = ('QPushButton { background:#1769ad; color:white; font-weight:bold
 
 class StandardEntryPage(QWidget):
     """Identical title, folder box, action row and collapsible options for entry pages."""
-    def __init__(self, title, folders, start_callback, save_callback=None, parent=None):
+    def __init__(self, title, folders, start_callback, save_callback=None, parent=None, postprocess_layout=False):
         super().__init__(parent)
         if len(folders) not in (1, 2):
             raise ValueError('Standard entry pages require one or two folders')
         self.main_layout = QVBoxLayout(self)
-        self.main_layout.setContentsMargins(4, 4, 4, 4)
+        margin = 14 if postprocess_layout else 4
+        self.main_layout.setContentsMargins(margin, margin, margin, margin)
         self.main_layout.setSpacing(5)
         heading = QLabel(title)
         heading.setObjectName('wizardTitle')
@@ -32,7 +33,8 @@ class StandardEntryPage(QWidget):
             browse = QPushButton(_('Browse …'))
             browse.clicked.connect(browse_callback)
             grid.addWidget(browse, index, 2)
-        grid.setRowMinimumHeight(len(folders), 36)
+        if len(folders) == 1:
+            grid.setRowMinimumHeight(len(folders), 36)
         self.main_layout.addWidget(group)
         action_panel = QWidget()
         action_layout = QHBoxLayout(action_panel)
@@ -48,6 +50,8 @@ class StandardEntryPage(QWidget):
         self.start_button.setStyleSheet(_START_STYLE)
         self.start_button.clicked.connect(start_callback)
         action_layout.addWidget(self.start_button)
+        if postprocess_layout:
+            action_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.addWidget(action_panel)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -74,9 +78,9 @@ class StandardEntryPage(QWidget):
 
 class SingleFolderEntryPage(StandardEntryPage):
     def __init__(self, title, label, field, browse_callback, start_callback,
-                 save_callback=None, parent=None):
+                 save_callback=None, parent=None, postprocess_layout=False):
         super().__init__(title, [(label, field, browse_callback)], start_callback,
-                         save_callback, parent)
+                         save_callback, parent, postprocess_layout)
 
 
 class DualFolderEntryPage(StandardEntryPage):

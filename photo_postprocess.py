@@ -3,7 +3,7 @@ from pathlib import Path
 from collections import OrderedDict
 from PySide6.QtCore import Qt, QSettings, QSize, QPointF, QRectF, QEvent, QObject, Signal, QRunnable, QThreadPool, QTimer
 from PySide6.QtGui import QImage, QPixmap, QIcon, QShortcut, QKeySequence, QPainter, QPolygonF, QPen, QColor, QCursor
-from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QStackedWidget,QLineEdit,QFileDialog,QMessageBox,QListWidget,QListWidgetItem,QLabel,QPushButton,QComboBox,QSplitter,QSizePolicy,QDialog,QGroupBox,QSlider,QProgressBar,QScrollArea)
+from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QStackedWidget,QLineEdit,QFileDialog,QMessageBox,QListWidget,QListWidgetItem,QLabel,QPushButton,QComboBox,QSplitter,QSizePolicy,QDialog,QGroupBox,QSlider,QProgressBar,QScrollArea,QCheckBox)
 from gui_i18n import _
 from postprocess_entry import make_entry
 from photo_master_scan import discover
@@ -17,6 +17,16 @@ def display_image(a):
     if a.dtype==np.uint16: a=(a//257).astype(np.uint8)
     im=Image.fromarray(a).convert("RGB")
     return QImage(im.tobytes(),im.width,im.height,im.width*3,QImage.Format.Format_RGB888).copy()
+
+class ImportMaster(QRunnable):
+    def __init__(self,source,target):
+        super().__init__(); self.source=source; self.target=target; self.result=Result()
+    def run(self):
+        try:
+            from photo_master_import import convert
+            convert(self.source,self.target)
+            self.result.ready.emit(None,self.target,None)
+        except Exception as e: self.result.ready.emit(None,self.target,str(e))
 
 class Adjust(QRunnable):
     def __init__(self,source,values,token,path,strokes):
@@ -60,11 +70,27 @@ class ImageView(QWidget):
     zoomChanged = Signal(float)
     strokeDone = Signal(object)
     brushChanged = Signal(int)
+    modeChanged = Signal(str)
     def __init__(self,parent=None):
-        super().__init__(parent); self.image=None; self.message=''; self.zoom=None; self.offset=QPointF(); self.drag=None; self.retouch=False; self.r_down=False; self.stroke=None; self.brush=24; self.hover=None; self.c_down=False; self.crop_start=None; self.crop_rect=None; self.corner=None; self.edge_drag=None
+        super().__init__(parent); self.image=None; self.message=''; self.zoom=None; self.offset=QPointF(); self.drag=None; self.retouch=False; self.tool_mode='pan'; self.clone_enabled=False; self.clone_source=None; self.clone_offset=None; self.stroke=None; self.brush=24; self.hover=None; self.c_down=False; self.m_down=False; self.crop_start=None; self.crop_rect=None; self.corner=None; self.edge_drag=None
         self.setMouseTracking(True)
         self.setMinimumSize(1,1); self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
+    def set_tool_mode(self,mode):
+        previous=self.tool_mode
+        self.tool_mode=mode; self.stroke=None; self.drag=None; self.c_down=False
+        if mode!='clone':self.clone_source=None; self.clone_offset=None
+        if mode!='pan':
+            self.crop_rect=None; self.crop_start=None; self.corner=None; self.edge_drag=None
+        self.unsetCursor(); self.update()
+        if previous!=mode:self.modeChanged.emit(mode)
+    def set_move_modifier(self,pressed):
+        self.m_down=bool(pressed)
+        if self.drag is not None:self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif self.m_down and self.stroke is None:self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:self.unsetCursor()
+        self.update()
     def clear(self):
+        self.set_tool_mode('pan'); self.set_move_modifier(False); self.hover=None
         self.image=None; self.message=''; self.stroke=None; self.drag=None; self.crop_start=None; self.crop_rect=None; self.corner=None; self.edge_drag=None; self.c_down=False; self.reset()
     def setText(self,text):
         self.clear(); self.message=text; self.update()
@@ -97,12 +123,27 @@ class ImageView(QWidget):
             p.setPen(QPen(QColor("white"),2)); p.setBrush(QColor("#26864b"))
             for pt in pts: p.drawEllipse(pt,5,5)
         if self.stroke:
-            pen=QPen(QColor(255,70,70,150),self.stroke['diameter']*self.scale(),Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
+            color=QColor(50,210,255,150) if 'offset' in self.stroke else QColor(255,70,70,150)
+            pen=QPen(color,self.stroke['diameter']*self.scale(),Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin)
             p.setPen(pen); pts=[self.screen_point(x,y) for x,y in self.stroke['points']]
             if len(pts)==1:p.drawPoint(pts[0])
             for a,b in zip(pts,pts[1:]):p.drawLine(a,b)
-        if self.retouch and self.r_down and self.hover is not None:
-            p.setPen(QPen(QColor('white'),1)); r=self.brush*self.scale()/2; p.drawEllipse(self.hover,r,r)
+        if self.retouch and self.tool_mode in ('retouch','clone') and not self.m_down and self.drag is None:
+            r=self.brush*self.scale()/2
+            if self.hover is not None and self.inside(self.hover):
+                target=self.screen_point(*self.image_point(self.hover))
+                p.setPen(QPen(QColor('black'),3)); p.drawEllipse(target,r,r)
+                p.setPen(QPen(QColor('white'),1)); p.drawEllipse(target,r,r)
+            if self.tool_mode=='clone' and self.clone_source is not None:
+                source=self.clone_source
+                if self.clone_offset is not None and self.hover is not None and self.inside(self.hover):
+                    x,y=self.image_point(self.hover); dx,dy=self.clone_offset; source=[x+dx,y+dy]
+                if 0<=source[0]<self.image.width() and 0<=source[1]<self.image.height():
+                    center=self.screen_point(*source)
+                    for color,width in ((QColor('black'),3),(QColor('#00d7ff'),1)):
+                        p.setPen(QPen(color,width)); p.drawEllipse(center,r,r)
+                        p.drawLine(center+QPointF(-5,0),center+QPointF(5,0))
+                        p.drawLine(center+QPointF(0,-5),center+QPointF(0,5))
     def screen_point(self,x,y):
         return self.origin()+QPointF(x+.5-self.image.width()/2,y+.5-self.image.height()/2)*self.scale()
     def image_point(self,pos):
@@ -119,7 +160,7 @@ class ImageView(QWidget):
         super().resizeEvent(event); self.changed()
     def wheelEvent(self,event):
         if self.image is None:return
-        if self.retouch and self.r_down:
+        if self.retouch and self.tool_mode in ('retouch','clone') and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             self.brushChanged.emit(max(3,min(300,self.brush+int(event.angleDelta().y()/120)*2))); event.accept(); return
         self.set_zoom(self.scale()*1.15**(event.angleDelta().y()/120),event.position()); event.accept()
     def edge_at(self,pos):
@@ -137,6 +178,17 @@ class ImageView(QWidget):
         return best
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton and self.image is not None:
+            self.hover=event.position()
+            if self.m_down:
+                # A temporary navigation gesture must not change the active
+                # brush, its clone anchor, or a pending crop selection.
+                self.drag=event.position(); self.setCursor(Qt.CursorShape.ClosedHandCursor); self.update(); return
+            if (self.retouch and self.clone_enabled
+                    and event.modifiers() & (Qt.KeyboardModifier.AltModifier|Qt.KeyboardModifier.ShiftModifier)):
+                if self.inside(event.position()):
+                    self.set_tool_mode('clone')
+                    self.clone_source=self.image_point(event.position()); self.clone_offset=None; self.update()
+                return
             if self.retouch and self.crop_rect is not None:
                 for i,(x,y) in enumerate(self.crop_rect):
                     q=self.screen_point(x-.5,y-.5)-event.position()
@@ -147,12 +199,27 @@ class ImageView(QWidget):
             if self.retouch and self.c_down:
                 if self.inside(event.position()): self.crop_start=self.crop_point(event.position()); self.update_crop(event.position())
                 return
-            if self.retouch and self.r_down:
-                if self.inside(event.position()): self.stroke={"diameter":self.brush,"points":[self.image_point(event.position())]}; self.update()
+            if self.retouch and self.tool_mode in ('retouch','clone'):
+                if not self.inside(event.position()):return
+                point=self.image_point(event.position())
+                if self.tool_mode=='clone':
+                    if self.clone_source is None:return
+                    if self.clone_offset is None:
+                        offset=[self.clone_source[0]-point[0],self.clone_source[1]-point[1]]
+                        if offset==[0,0]:return
+                    else:offset=self.clone_offset
+                    sx,sy=point[0]+offset[0],point[1]+offset[1]
+                    if not (0<=sx<self.image.width() and 0<=sy<self.image.height()):return
+                    self.clone_offset=offset
+                    self.stroke={"diameter":self.brush,"points":[point],"offset":list(offset)}
+                else:self.stroke={"diameter":self.brush,"points":[point]}
+                self.update()
                 return
             self.drag=event.position(); self.setCursor(Qt.CursorShape.ClosedHandCursor)
     def mouseMoveEvent(self,event):
         self.hover=event.position()
+        if self.drag is not None:
+            self.offset+=event.position()-self.drag; self.drag=event.position(); self.update(); return
         if self.edge_drag is not None and self.crop_rect is not None:
             from photo_geometry import shift_edge
             i,points,start=self.edge_drag; d=(event.position()-start)/self.scale()
@@ -166,24 +233,34 @@ class ImageView(QWidget):
             point=self.image_point(event.position())
             if point!=self.stroke["points"][-1]:self.stroke["points"].append(point)
             self.update(); return
-        if self.drag is None:
-            self.setCursor(Qt.CursorShape.SizeAllCursor) if self.edge_at(event.position()) is not None else self.unsetCursor()
-        if self.r_down:self.update()
-        if self.drag is not None:
-            self.offset+=event.position()-self.drag; self.drag=event.position(); self.update()
+        if self.m_down:self.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self.edge_at(event.position()) is not None:self.setCursor(Qt.CursorShape.SizeAllCursor)
+        else:self.unsetCursor()
+        if self.tool_mode in ('retouch','clone'):self.update()
     def mouseReleaseEvent(self,event):
+        if self.drag is not None and event.button()==Qt.MouseButton.LeftButton:
+            self.drag=None; self.set_move_modifier(self.m_down); return
         if self.edge_drag is not None: self.edge_drag=None; self.unsetCursor(); return
         if self.corner is not None: self.corner=None; self.edge_drag=None; return
         if self.crop_start is not None:
             self.update_crop(event.position()); self.crop_start=None; return
-        if self.stroke is not None:
-            stroke=self.stroke; self.stroke=None; self.strokeDone.emit(stroke); self.update()
-        self.drag=None; self.unsetCursor()
+        if self.stroke is not None and event.button()==Qt.MouseButton.LeftButton:
+            stroke=self.stroke; self.stroke=None
+            point=self.image_point(event.position())
+            if point!=stroke["points"][-1]:stroke["points"].append(point)
+            self.strokeDone.emit(stroke); self.update()
+        self.drag=None; self.set_move_modifier(self.m_down)
     def leaveEvent(self,event):
         self.hover=None; self.update(); super().leaveEvent(event)
     def mouseDoubleClickEvent(self,event):
         self.drag=None; self.unsetCursor()
-        if self.retouch and (self.r_down or self.c_down):return
+        if self.m_down:
+            self.mousePressEvent(event); return
+        if self.retouch and self.tool_mode!='pan':
+            # Qt delivers a double-click instead of the second press; count
+            # quick consecutive brush dabs as two ordinary strokes.
+            self.mousePressEvent(event); return
+        if self.retouch and (self.c_down or self.crop_rect is not None):return
         if self.zoom is None:self.set_zoom(1.0,event.position())
         else:self.reset()
 
@@ -193,6 +270,7 @@ class PhotoPostprocess(QWidget):
         self.strokes=[]; self.geometry_pending=False; self.source=None; self.adjust_token=0; self.adjust_busy=False; self.adjust_wait=False; self.history=[]; self.sliders={}; self.labels={}; self.adjust_pool=QThreadPool(self); self.adjust_pool.setMaxThreadCount(1); self.timer=QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(180); self.timer.timeout.connect(self.render_adjustment)
         self.photo_status=""; self.jobs=[]; self.saving=None; self.active_path=None; self.leaving=False; self.leave_dialog=None; self.leave_total=0; self.save_pool=QThreadPool(self); self.save_pool.setMaxThreadCount(1)
         self.pool=QThreadPool(self); self.pool.setMaxThreadCount(2)
+        self.import_pool=QThreadPool(self); self.import_pool.setMaxThreadCount(1); self.import_pending={}; self.import_errors={}; self.import_task=None
         outer=QVBoxLayout(self); outer.setContentsMargins(5,5,5,5); self.pages=QStackedWidget(); outer.addWidget(self.pages)
         self.folder_edit=QLineEdit(QSettings('BuddyTools','Media-Buddy-V2').value('postprocess/photos_folder',''))
         self.pages.addWidget(make_entry(self.folder_edit,self.browse,self.open_folder,_('Post-processing: Photos'),_('Photo folder')))
@@ -207,10 +285,10 @@ class PhotoPostprocess(QWidget):
             button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed); nav.addWidget(button,1)
         center=QWidget(); cl=QVBoxLayout(center); cl.setContentsMargins(0,0,0,0)
         tools=QHBoxLayout(); cl.addLayout(tools)
-        self.preview=ImageView(); self.zoom_label=QLabel(); self.preview.zoomChanged.connect(lambda z:self.zoom_label.setText(f'{z*100:.0f} %'))
+        self.preview=ImageView(); self.preview.clone_enabled=True; self.zoom_label=QLabel(); self.preview.zoomChanged.connect(lambda z:self.zoom_label.setText(f'{z*100:.0f} %'))
         for label,action in [('−',lambda:self.preview.set_zoom(self.preview.scale()/1.25)),('+',lambda:self.preview.set_zoom(self.preview.scale()*1.25)),(_('Fit image'),self.preview.reset),('100 %',lambda:self.preview.set_zoom(1.0)),(_('Full screen'),self.fullscreen)]:
             button=QPushButton(label); button.clicked.connect(action); tools.addWidget(button)
-        tools.addStretch(); tools.addWidget(self.zoom_label); cl.addWidget(self.preview,1); split.addWidget(center)
+        cover=QPushButton(_('Create folder artwork')); cover.clicked.connect(self.folder_cover); tools.addWidget(cover); tools.addStretch(); tools.addWidget(self.zoom_label); cl.addWidget(self.preview,1); split.addWidget(center)
         right=QWidget(); rl=QVBoxLayout(right); rl.setContentsMargins(2,2,2,2)
         corrections=QGroupBox(_('Image corrections')); adjustments=QVBoxLayout(corrections); rl.addWidget(corrections)
         for key,label in [('Exposure',_('Exposure')),('Gradation',_('Gradation')),('Saturation',_('Saturation')),('Temperature',_('Color temperature')),('Tint',_('Tint'))]:
@@ -230,8 +308,10 @@ class PhotoPostprocess(QWidget):
         self.brush_label=QLabel(); self.brush_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed); rr.addWidget(self.brush_label)
         self.brush_slider=QSlider(Qt.Orientation.Horizontal); self.brush_slider.setRange(3,300); self.brush_slider.setValue(24); rr.addWidget(self.brush_slider)
         self.brush_slider.valueChanged.connect(self.set_brush); self.preview.brushChanged.connect(self.brush_slider.setValue); self.set_brush(24)
-        hint=QLabel(_('Hold R and mark defects with the mouse.')); hint.setWordWrap(True); rr.addWidget(hint)
-        self.ret_undo=QPushButton(_('Undo retouch stroke')); self.ret_reset=QPushButton(_('Reset retouch')); ret_buttons=QVBoxLayout(); rr.addLayout(ret_buttons); ret_buttons.addWidget(self.ret_undo); ret_buttons.addWidget(self.ret_reset)
+        self.mode_label=QLabel(); self.mode_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed); self.mode_label.setWordWrap(True); rr.addWidget(self.mode_label)
+        self.preview.modeChanged.connect(self.show_tool_mode); self.show_tool_mode('pan')
+        hint=QLabel(_('R: retouch. Alt/Shift + click: clone source. X: exit tool. Esc: undo stroke.')+' '+_('Hold M to pan.')); hint.setWordWrap(True); rr.addWidget(hint)
+        self.ret_undo=QPushButton(_('Undo last stroke')); self.ret_reset=QPushButton(_('Reset retouch')); ret_buttons=QVBoxLayout(); rr.addLayout(ret_buttons); ret_buttons.addWidget(self.ret_undo); ret_buttons.addWidget(self.ret_reset)
         self.ret_undo.clicked.connect(self.undo_stroke); self.ret_reset.clicked.connect(self.reset_strokes); self.preview.strokeDone.connect(self.add_stroke)
         self.retouch_controls()
         QApplication.instance().installEventFilter(self)
@@ -252,29 +332,61 @@ class PhotoPostprocess(QWidget):
         self.group.currentIndexChanged.connect(self.select_group); self.list.currentRowChanged.connect(self.select_photo)
         for key,d in [('Left',-1),('Right',1)]:
             shortcut=QShortcut(QKeySequence(key),edit); shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut); shortcut.activated.connect(lambda d=d:self.step(d) if not isinstance(self.focusWidget(),QSlider) else None)
+    def show_tool_mode(self,mode):
+        self.mode_label.setText({'pan':_('Pan image'),'retouch':_('Manual retouch'),'clone':_('Clone stamp')}[mode])
     def eventFilter(self,obj,event):
         t=event.type()
         if t in (QEvent.Type.ApplicationDeactivate,QEvent.Type.WindowDeactivate):
-            self.preview.r_down=False; self.preview.c_down=False; self.preview.crop_start=None; self.preview.corner=None; self.preview.edge_drag=None; self.preview.update()
-        if t in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease) and event.key()==Qt.Key.Key_R and self.isVisible() and self.pages.currentIndex()==1 and self.source is not None and QApplication.activeModalWidget() is None:
-            if not event.isAutoRepeat():
-                self.preview.r_down=t==QEvent.Type.KeyPress; self.preview.update()
+            self.preview.set_tool_mode('pan'); self.preview.set_move_modifier(False); self.preview.crop_start=None; self.preview.corner=None; self.preview.edge_drag=None; self.preview.update()
+        # Always clear an outstanding M on release, even if another modifier
+        # was pressed in the meantime or a control became disabled.
+        if t==QEvent.Type.KeyRelease and event.key()==Qt.Key.Key_M and self.preview.m_down and not event.isAutoRepeat():
+            self.preview.set_move_modifier(False); return True
+        if (t in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease) and self.isVisible()
+                and self.pages.currentIndex()==1 and self.preview.image is not None
+                and self.pages.widget(1).isEnabled()
+                and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None
+                and event.key()==Qt.Key.Key_M
+                and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier|Qt.KeyboardModifier.AltModifier|Qt.KeyboardModifier.MetaModifier))):
+            if not event.isAutoRepeat():self.preview.set_move_modifier(t==QEvent.Type.KeyPress)
             return True
-        if t in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease) and self.isVisible() and self.pages.currentIndex()==1 and self.source is not None and QApplication.activeModalWidget() is None:
-            if event.key()==Qt.Key.Key_C:
-                if not event.isAutoRepeat(): self.preview.c_down=t==QEvent.Type.KeyPress
-                return True
+        if (t in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease) and self.isVisible()
+                and self.pages.currentIndex()==1 and self.preview.retouch
+                and self.pages.widget(1).isEnabled()
+                and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None):
+            key=event.key()
+            if not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier|Qt.KeyboardModifier.AltModifier|Qt.KeyboardModifier.MetaModifier)):
+                if key==Qt.Key.Key_R:
+                    if t==QEvent.Type.KeyPress and not event.isAutoRepeat():self.preview.set_tool_mode('retouch')
+                    return True
+                if key==Qt.Key.Key_X:
+                    if t==QEvent.Type.KeyPress and not event.isAutoRepeat():
+                        self.preview.set_tool_mode('pan')
+                        self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.corner=None; self.preview.edge_drag=None; self.preview.update()
+                    return True
+                if key==Qt.Key.Key_C:
+                    if not event.isAutoRepeat():
+                        if t==QEvent.Type.KeyPress:self.preview.set_tool_mode('pan')
+                        self.preview.c_down=t==QEvent.Type.KeyPress
+                    return True
             if t==QEvent.Type.KeyPress and self.preview.crop_rect is not None:
-                if event.key()==Qt.Key.Key_Escape: self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.update(); return True
-                if event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter):
+                if key==Qt.Key.Key_Escape:
+                    self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.corner=None; self.preview.edge_drag=None; self.preview.update(); return True
+                if key in (Qt.Key.Key_Return,Qt.Key.Key_Enter):
                     rect=self.preview.crop_rect; self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.update()
                     try:
-                        # Validate geometry without processing full-resolution pixels.
                         from photo_geometry import validate_points
                         validate_points(rect,self.preview.image.width(),self.preview.image.height())
                         w,h=self.preview.image.width(),self.preview.image.height()
                         if rect!=[[0,0],[w,0],[w,h],[0,h]]: self.geometry("quad",rect)
-                    except ValueError as e: self.adjust_message=str(e); self.update_save_status()
+                    except ValueError as e:self.adjust_message=str(e); self.update_save_status()
+                    return True
+            if t==QEvent.Type.KeyPress and key==Qt.Key.Key_Escape:
+                if self.preview.stroke is not None:
+                    if not event.isAutoRepeat():self.preview.stroke=None; self.preview.update()
+                    return True
+                if self.ret_undo.isEnabled():
+                    if not event.isAutoRepeat():self.undo_stroke()
                     return True
         return super().eventFilter(obj,event)
     def redevelop(self):
@@ -307,22 +419,22 @@ class PhotoPostprocess(QWidget):
                 choice,ok=QInputDialog.getItem(self,_('Original processing type'),_('No processing metadata. Other settings are taken from the photo assistant.'),labels,modes.index(cfg['Mode']),False)
                 if not ok:return
                 cfg['Mode']=modes[labels.index(choice)]
-            cfg['Crop']=False
             st=original.stat(); identity=[st.st_size,st.st_mtime_ns]
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try: image=display_image(preview(original,cfg))
             finally: QApplication.restoreOverrideCursor()
-            dialog=OriginalCropDialog(image,self)
+            dialog=OriginalCropDialog(image,cfg,self)
             if not dialog.exec():return
             if not QMessageBox.question(self,_('Photos'),_('Replace the developed master with a new development from the original?'))==QMessageBox.StandardButton.Yes:return
-            create(p,{},[],rebuild={'path':str(original.absolute()),'identity':identity,'settings':cfg,'points':dialog.points,'shape':[image.height(),image.width()]})
+            create(p,{},[],rebuild={'path':str(original.absolute()),'identity':identity,'settings':dialog.settings,'points':dialog.points,'shape':dialog.shape})
             self.jobs.append(p); self.cache.pop(p,None); self.clear_adjustments(); self.preview.setText(_('Loading image …')); self.start_job()
         except Exception as e: QMessageBox.warning(self,_('Photos'),str(e))
     def set_brush(self,n):
         self.preview.brush=n; self.brush_label.setText(_('Brush size')+f': {n} px'); self.preview.update()
     def retouch_controls(self):
         self.preview.retouch=self.source is not None and not self.geometry_pending
-        has=any(op["type"]=="retouch" for op in self.strokes)
+        if not self.preview.retouch:self.preview.set_tool_mode('pan')
+        has=any(op["type"] in ("retouch","clone") for op in self.strokes)
         self.ret_undo.setEnabled(has); self.ret_reset.setEnabled(has)
         for b in [*self.geo_buttons,self.original_button]: b.setEnabled(self.source is not None and not self.geometry_pending)
     def geometry(self,kind,rect=None):
@@ -331,22 +443,28 @@ class PhotoPostprocess(QWidget):
         self.strokes.append({"type":kind,**({"points" if kind=="quad" else "rect":rect} if rect is not None else {})}); self.geometry_pending=True; self.retouch_controls(); self.adjust_changed()
     def add_stroke(self,stroke):
         if self.source is None:return
-        self.strokes.append({"type":"retouch","strokes":[stroke]}); self.retouch_controls(); self.adjust_changed()
+        if "offset" in stroke:self.strokes.append({"type":"clone","stroke":stroke})
+        else:self.strokes.append({"type":"retouch","strokes":[stroke]})
+        self.retouch_controls(); self.adjust_changed()
     def undo_stroke(self):
         for i in range(len(self.strokes)-1,-1,-1):
-            if self.strokes[i]["type"]=="retouch":
+            if self.strokes[i]["type"] in ("retouch","clone"):
                 self.strokes.pop(i); self.retouch_controls(); self.adjust_changed(); break
     def reset_strokes(self):
-        self.strokes[:]=[op for op in self.strokes if op["type"]!="retouch"]; self.retouch_controls(); self.adjust_changed()
+        self.strokes[:]=[op for op in self.strokes if op["type"] not in ("retouch","clone")]; self.retouch_controls(); self.adjust_changed()
     def browse(self):
         p=QFileDialog.getExistingDirectory(self,_('Select photo folder'),self.folder_edit.text())
         if p:self.folder_edit.setText(p)
     def open_folder(self):
+        if self.import_pending: return
         from photo_archive import current
         text=self.folder_edit.text().strip(); root=Path(text)
         if not text or not root.is_dir(): QMessageBox.warning(self,_('Photos'),_('Folder not found.')); return
         errors=[]
-        try: self.groups=discover(root,current(),errors.append)
+        try:
+            self.groups=discover(root,current(),errors.append)
+            from photo_master_import import plan
+            self.import_pending=plan(root,current(),self.groups,errors.append); self.import_errors={}
         except Exception as e: QMessageBox.warning(self,_('Photos'),str(e)); return
         if errors: QMessageBox.warning(self,_('Photos'),'\n'.join(map(str,errors[:10])))
         if not self.groups: QMessageBox.information(self,_('Photos'),_('No master images found.')); return
@@ -358,7 +476,16 @@ class PhotoPostprocess(QWidget):
         for paths in self.groups.values():
             for p in paths:
                 if job_path(p).exists() and p not in self.jobs and p!=self.saving:self.jobs.append(p)
-        self.start_job()
+        self.start_job(); self.start_import()
+    def start_import(self):
+        if self.import_pending and self.import_task is None:
+            target,source=next(iter(self.import_pending.items())); self.import_task=ImportMaster(source,target); self.import_task.result.ready.connect(self.import_finished); self.import_pool.start(self.import_task)
+    def import_finished(self,token,p,error):
+        self.import_task=None; self.import_pending.pop(p,None)
+        if error:
+            self.import_errors[p]=error; QMessageBox.warning(self,_('Photos'),str(p)+"\n"+error)
+        if self.pages.currentIndex()==1 and p in self.paths: self.request(p,10 if p==self.active_path else 0)
+        self.start_import(); self.update_save_status()
     def save_current(self):
         if self.source is None:return True
         from photo_geometry import effective_operations
@@ -378,6 +505,7 @@ class PhotoPostprocess(QWidget):
         if self.isVisible() and hasattr(host,'set_work_status'):
             parts=[]
             if self.adjust_message: parts.append(self.adjust_message)
+            if self.import_pending: parts.append("JXL: "+str(len(self.import_pending)))
             if remaining: parts.append(_('Pending photo saves:')+' '+str(remaining))
             if self.pages.currentIndex()==1 and self.photo_status: parts.append(self.photo_status)
             if parts: host.set_work_status('phase','  |  '.join(parts))
@@ -410,6 +538,7 @@ class PhotoPostprocess(QWidget):
         self.save_current()
         super().hideEvent(event)
     def leave(self):
+        if self.import_pending: return
         if not self.save_current():return
         if self._running:
             self.leaving=True; self.pages.widget(1).setEnabled(False)
@@ -451,6 +580,10 @@ class PhotoPostprocess(QWidget):
         for j in (i+1,i-1):
             if 0<=j<len(self.paths):self.request(self.paths[j],0)
     def request(self,p,priority):
+        if p in self.import_pending: return
+        if p in self.import_errors:
+            if p==self.active_path:self.preview.setText(self.import_errors[p])
+            return
         if p in self.pending or p in self.cache or p==self.saving or p in self.jobs:return
         self.pending.add(p); task=Decode(p,self.generation); task.result.ready.connect(self.received); self.pool.start(task,priority)
     def received(self,token,p,data):
@@ -491,7 +624,7 @@ class PhotoPostprocess(QWidget):
         if self.history: self.set_values(self.history.pop())
         self.undo_button.setEnabled(bool(self.history))
     def clear_adjustments(self):
-        self.timer.stop(); self.adjust_token+=1; self.adjust_wait=False; self.source=None; self.history.clear(); self.strokes.clear(); self.geometry_pending=False; self.preview.r_down=False; self.preview.c_down=False; self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.stroke=None; self.retouch_controls()
+        self.timer.stop(); self.adjust_token+=1; self.adjust_wait=False; self.source=None; self.history.clear(); self.strokes.clear(); self.geometry_pending=False; self.preview.set_tool_mode('pan'); self.preview.set_move_modifier(False); self.preview.c_down=False; self.preview.crop_rect=None; self.preview.crop_start=None; self.preview.stroke=None; self.retouch_controls()
         for k,s in self.sliders.items():
             s.blockSignals(True); s.setValue(0); s.blockSignals(False); s.setEnabled(False); self.labels[k].setText('0')
         self.reset_button.setEnabled(False); self.undo_button.setEnabled(False); self.adjust_message=""; self.update_save_status()
@@ -517,6 +650,12 @@ class PhotoPostprocess(QWidget):
                 self.photo_status=f'{path.name}  |  {data.width()} × {data.height()}  |  {self.source.dtype.itemsize*8} '+_('bit per channel')
                 self.adjust_message=""; self.update_save_status()
         if self.adjust_wait: self.render_adjustment()
+    def folder_cover(self):
+        if self.image is None or self.source is None or self.adjust_busy or self.timer.isActive():
+            QMessageBox.information(self,_('Photos'),_('Wait until image processing is complete.')); return
+        from photo_folder_cover import FolderCover
+        try: FolderCover(self.image,self.active_path.parent.parent / 'folder.jpg',self).exec()
+        except Exception as e: QMessageBox.warning(self,_('Photos'),str(e))
     def fullscreen(self):
         if self.image is None:return
         dialog=QDialog(self); dialog.setWindowTitle(_('Full screen')); layout=QVBoxLayout(dialog); layout.setContentsMargins(0,0,0,0)
@@ -526,25 +665,59 @@ class PhotoPostprocess(QWidget):
 
 
 class OriginalCropDialog(QDialog):
-    def __init__(self,image,parent):
-        super().__init__(parent); self.setWindowTitle(_('Redevelop from original')); self.points=None
-        layout=QVBoxLayout(self); layout.addWidget(QLabel(_('C + mouse: select crop. Drag corners. Enter: apply. Esc: cancel.')))
+    def __init__(self,image,cfg,parent):
+        super().__init__(parent); self.setWindowTitle(_('Redevelop from original'))
+        self.points=None; self.shape=None; self.settings=dict(cfg)
+        layout=QVBoxLayout(self)
+        options=QHBoxLayout(); layout.addLayout(options)
+        self.auto_crop=QCheckBox(_('Frame detection and cropping'))
+        # Keep the existing manual-crop workflow as the default.
+        self.auto_crop.setEnabled(cfg['Mode']!='positive')
+        self.auto_dust=QCheckBox(_('Automatic dust removal')); self.auto_dust.setChecked(bool(cfg.get('Dust',True)))
+        self.sensor_dust=QCheckBox(_('Remove sensor dust'))
+        sensor_applicable=cfg['Mode'] in ('positive','slide')
+        self.sensor_dust.setChecked(sensor_applicable and bool(cfg.get('SensorDust',True)))
+        self.sensor_dust.setEnabled(sensor_applicable)
+        for box in (self.auto_crop,self.auto_dust,self.sensor_dust):options.addWidget(box)
+        options.addStretch()
+        self.crop_hint=QLabel(_('C + mouse: select crop. Drag corners. Enter: apply. Esc: cancel.')+' '+_('No crop selection: keep the full image.')); self.crop_hint.setWordWrap(True); layout.addWidget(self.crop_hint)
         self.view=ImageView(); self.view.set_image(image); self.view.retouch=True; layout.addWidget(self.view,1)
+        self.auto_crop.toggled.connect(self.crop_mode_changed)
         row=QHBoxLayout(); layout.addLayout(row)
         cancel=QPushButton(_('Cancel')); cancel.clicked.connect(self.reject); row.addWidget(cancel)
         apply=QPushButton(_('Apply')); apply.clicked.connect(self.confirm); row.addWidget(apply)
         self.resize(1000,750); QApplication.instance().installEventFilter(self)
         self.finished.connect(lambda _:QApplication.instance().removeEventFilter(self))
+    def crop_mode_changed(self,automatic):
+        self.view.retouch=not automatic
+        self.view.c_down=False; self.view.crop_rect=None; self.view.crop_start=None; self.view.corner=None; self.view.edge_drag=None
+        self.crop_hint.setEnabled(not automatic); self.view.update()
     def eventFilter(self,obj,event):
+        if event.type() in (QEvent.Type.ApplicationDeactivate,QEvent.Type.WindowDeactivate):
+            self.view.drag=None; self.view.set_move_modifier(False)
         if self.isVisible() and event.type() in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease):
+            if event.key()==Qt.Key.Key_M:
+                if not event.isAutoRepeat():self.view.set_move_modifier(event.type()==QEvent.Type.KeyPress)
+                return True
             if event.key()==Qt.Key.Key_C:
-                self.view.c_down=event.type()==QEvent.Type.KeyPress; return True
+                if not self.auto_crop.isChecked() and not event.isAutoRepeat(): self.view.c_down=event.type()==QEvent.Type.KeyPress
+                return True
             if event.type()==QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter): self.confirm(); return True
             if event.type()==QEvent.Type.KeyPress and event.key()==Qt.Key.Key_Escape and self.view.crop_rect is not None:
                 self.view.crop_rect=None; self.view.crop_start=None; self.view.corner=None; self.view.edge_drag=None; self.view.update(); return True
         return super().eventFilter(obj,event)
     def confirm(self):
         from photo_geometry import validate_points
-        try: validate_points(self.view.crop_rect,self.view.image.width(),self.view.image.height())
-        except ValueError as e: QMessageBox.warning(self,_('Photos'),str(e)); return
-        self.points=self.view.crop_rect; self.accept()
+        automatic=self.auto_crop.isEnabled() and self.auto_crop.isChecked()
+        points=None if automatic else self.view.crop_rect
+        w,h=self.view.image.width(),self.view.image.height()
+        if points is not None:
+            try: validate_points(points,w,h)
+            except ValueError as e: QMessageBox.warning(self,_('Photos'),str(e)); return
+        self.settings.update(Crop=automatic,Dust=self.auto_dust.isChecked(),SensorDust=self.sensor_dust.isEnabled() and self.sensor_dust.isChecked())
+        self.points=points
+        # Automatic cropping can change the dimensions before manual shape
+        # validation in the development engine. Only validate the uncropped
+        # preview dimensions on the manual/full-frame path.
+        self.shape=None if automatic else [h,w]
+        self.accept()

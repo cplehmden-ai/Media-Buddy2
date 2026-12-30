@@ -103,7 +103,7 @@ class VideoTestPage(QWidget):
         self.folder = QLineEdit()
         entry = SingleFolderEntryPage(
             _('Post-processing: Video test'), _('Video folder'), self.folder,
-            self._browse, self._start)
+            self._browse, self._start, postprocess_layout=True)
         self.start = entry.start_button
         root.addWidget(entry)
         options = entry.add_group(_('Test settings'))

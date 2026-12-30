@@ -9,6 +9,7 @@ from mutagen import File as AudioFile
 from mutagen.id3 import ID3, TXXX, TDRC
 from mutagen.mp4 import MP4
 import xml.etree.ElementTree as ET
+import nfo_reader
 from PySide6.QtCore import Qt, Signal, QUrl, QTimer, QEvent
 from PySide6.QtGui import QPixmap, QDesktopServices
 from PySide6.QtWidgets import (QWidget,QHBoxLayout,QVBoxLayout,QGridLayout,QLabel,QListWidget,QListWidgetItem,
@@ -20,13 +21,13 @@ ART={'folder.jpg':(1,1),'fanart.jpg':(16,9),'banner.jpg':(1000,185),'clearlogo.p
 
 def _nfo(path):
     try:
-        root=ET.parse(path).getroot()
+        root=nfo_reader.parse(path).getroot()
         return {k:root.findtext(k,'') or '' for k in ('name','title','artist','album','musicbrainzartistid','musicbrainzalbumid','musicbrainzreleasegroupid','releasedate','year','genre','style','born','formed','died','disbanded','biography','description','review')}
     except (OSError,ET.ParseError):return {}
 
 def _artist_id_from_nfo(path):
     try:
-        root=ET.parse(path).getroot()
+        root=nfo_reader.parse(path).getroot()
         for element in root.iter():
             if element.tag.lower() in ('musicbrainzartistid','musicbrainz_artistid') and (element.text or '').strip():
                 return element.text.strip()
@@ -36,8 +37,7 @@ def _artist_id_from_nfo(path):
     return ''
 
 def _write_nfo(path,kind,values):
-    try:root=ET.parse(path).getroot() if path.exists() else ET.Element(kind)
-    except ET.ParseError:root=ET.Element(kind)
+    root=nfo_reader.parse(path).getroot() if path.exists() else ET.Element(kind)
     for key,value in values.items():
         el=root.find(key)
         if el is None:
@@ -368,6 +368,9 @@ class MusicHierarchy205(QWidget):
         self.artist_back=QPushButton(_('Back'))
         self.artist_back.clicked.connect(self.go_back)
         artist_grid.addWidget(self.artist_back,1,1)
+        self.to_library=QPushButton(_('Transfer all to library'))
+        self.to_library.clicked.connect(self.owner.transfer_to_library)
+        artist_grid.addWidget(self.to_library,2,0,1,2)
         self.artist_actions.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.right_actions.addWidget(self.artist_actions)
         self.album_actions.hide()
@@ -499,6 +502,8 @@ class MusicHierarchy205(QWidget):
         album_mode=self.mode=='albums'
         self.album_actions.setVisible(album_mode)
         self.artist_actions.setVisible(not album_mode)
+        self.to_library.setVisible(self.mode=='artists' and self.external_back is None and self.artist_scope is None)
+        self.to_library.setEnabled(bool(self.records))
         self.open_next.setText(_('Open tracks'))
         for key in ('musicbrainzalbumid','musicbrainzreleasegroupid','releasedate'):
             self.fields[key].setVisible(album_mode);self.field_labels[key].setVisible(album_mode)
@@ -596,8 +601,24 @@ class MusicHierarchy205(QWidget):
 
     def _artist_folder(self,name):
         if not self.root:return None
-        # Music scraper stores the central Artists directory beside Audio.
-        candidates=[self.root/name,self.root.parent/'Artists'/name,self.root/'Artists'/name]
+        # Locate artist directories at any depth using the actual track
+        # records, rather than creating duplicate artists at the scan root.
+        from configuration_store import effective
+        from music_album_scraper import artist_directory_matches
+        config=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{})
+        music=config.get('Music',{})
+        opts={'artist_folder_pattern':music.get('ArtistFolderPattern','{albumartist}')}
+        candidates=[self.root/name]
+        for path,artist,album,data in self.records:
+            if artist.casefold()!=name.casefold():continue
+            for folder in path.parents:
+                if folder==self.root or not folder.is_relative_to(self.root):break
+                if artist_directory_matches(folder,name,opts):
+                    if folder not in candidates:candidates.append(folder)
+                    break
+        central=str(config.get('ArtistArtworkPath','') or '').strip()
+        if central:candidates.append(Path(central)/name)
+        candidates.extend([self.root.parent/'Artists'/name,self.root/'Artists'/name])
         for c in candidates:
             if c.is_dir():return c
         return candidates[0]
@@ -702,13 +723,14 @@ class MusicHierarchy205(QWidget):
                 if not new_title:raise ValueError(_('Album title must not be empty.'))
                 # A single in the artist root has no release-specific NFO.
                 # Never write a shared album.nfo into that root.
-                is_loose=(self.root is not None and target.resolve()==Path(self.root).resolve()/ (self.artist or '')
-                          and not (target/'album.nfo').exists())
-                # Also accept a single artist folder whose name is not identical
-                # to its tag (e.g. an artist folder naming pattern).
-                if not is_loose and records and not (target/'album.nfo').exists():
-                    is_loose=all(r[0].parent.resolve()==target.resolve() for r in records) and \
-                             len(records)==1 and target.parent.resolve()==Path(self.root).resolve()
+                from music_album_scraper import artist_directory_matches
+                from configuration_store import effective
+                music=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{}).get('Music',{})
+                artist_opts={'artist_folder_pattern':music.get('ArtistFolderPattern','{albumartist}')}
+                is_loose=(self.root is not None and target!=self.root and
+                          target.is_relative_to(self.root) and
+                          artist_directory_matches(target,self.artist or '',artist_opts) and
+                          not (target/'album.nfo').exists())
                 changed_title=new_title.casefold()!=old_title.casefold()
                 if changed_title and is_loose:
                     # The old single release identifiers must not silently become

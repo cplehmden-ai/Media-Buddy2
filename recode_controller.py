@@ -1,10 +1,12 @@
 """Independent recode-only batch controller. Source files are read-only."""
 from __future__ import annotations
+from log_text import log_message, display_message
 from linked_media_walk import linked_files
 import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from log_manager import debug_logging_enabled, append_log_line
 from ffmpeg_manager import discover_from_config, probe_json, FFmpegCancelled
 from recode_file import recode_file
 from recode_mission import make_mission
@@ -21,14 +23,15 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
     source = Path(settings['source']).expanduser().resolve()
     target = Path(settings['target']).expanduser().resolve()
     if not source.is_dir() or not target.is_dir():
-        raise ValueError('Quell- und Zielordner müssen existieren')
+        raise ValueError(log_message('Source and target folders must exist'))
     if source == target or source in target.parents or target in source.parents:
-        raise ValueError('Quell- und Zielordner dürfen nicht ineinander verschachtelt sein')
+        raise ValueError(log_message('Source and target folders must not be nested'))
     files = find_videos(source)
     if not files:
-        raise ValueError('Keine unterstützten Videos im Quellordner')
+        raise ValueError(log_message('No supported videos in the source folder'))
     cfg = json.loads(Path(__file__).with_name('Media-Buddy.json').read_text(encoding='utf-8-sig'))
     configured_suffix(cfg)  # validate before starting batch
+    debug = debug_logging_enabled(cfg)
     recode = cfg['Recode']
     recode['VideoCodec'] = settings['video_codec']
     recode['Quality'] = settings['quality']
@@ -79,10 +82,9 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
     logfile = logdir / (('remux_batch_' if remux else 'audio_normalize_batch_' if normalize_audio else 'recode_batch_') + datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.log')
     result = {'processed': 0, 'failed': 0, 'skipped': 0, 'log_file': str(logfile)}
     def report(message, i=0):
-        with logfile.open('a', encoding='utf-8') as out:
-            out.write(str(message) + '\n')
-        notify('log', str(message), i, len(files))
-    report(f"{'Remux' if remux else 'Audio-Normalisieren' if normalize_audio else 'Recode'}-Batch: {len(files)} Dateien; Quelle={source}; Ziel={target}")
+        append_log_line(logfile, message, debug)
+        notify('log', display_message(message), i, len(files))
+    report(log_message('{v0}-Batch: {v1} files; Source={v2}; Target={v3}; Logging={v4}').format(v0='Remux' if remux else log_message('Audio normalization') if normalize_audio else 'Recode', v1=len(files), v2=source, v3=target, v4='DEBUG' if debug else 'NORMAL'))
     with tempfile.TemporaryDirectory(prefix='mb_recode_') as directory:
         config_path = Path(directory) / 'config.json'
         config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
@@ -97,24 +99,25 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
                 info = probe_json(tools, src)
                 videos = [s for s in info.get('streams', []) if s.get('codec_type') == 'video']
                 if not videos:
-                    raise ValueError('Keine Videospur gefunden')
+                    raise ValueError(log_message('No video stream found'))
                 dst = output_path(target, rel, cfg, videos[0])
                 if dst.exists():
                     result['skipped'] += 1
-                    report(f'Übersprungen: Zieldatei vorhanden: {dst}', i)
+                    report(log_message('Skipped: target file exists: {v0}').format(v0=dst), i)
                     continue
                 quality = int(settings['quality'][profile(videos[0])])
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 mission = make_mission(src, dst, video_mode='copy' if (remux or normalize_audio) else 'recode', audio_mode='copy' if remux else 'recode' if normalize_audio else settings['audio_mode'], quality_level=None if (remux or normalize_audio) else quality)
-                report(f"{'Remux' if remux else 'Audio-Normalisieren' if normalize_audio else 'Recode'}: {src} -> {dst}", i)
+                report(log_message('{v0}: {v1} -> {v2}').format(v0='Remux' if remux else log_message('Audio normalization') if normalize_audio else 'Recode', v1=src, v2=dst), i)
                 recode_file(src, dst, config_path=config_path, mission=mission,
                             on_progress=lambda data, index=i: notify('progress', data, index, len(files)),
                             on_plan=lambda msg, index=i: report(msg, index))
                 if immediate_requested():
-                    raise FFmpegCancelled('Sofortabbruch')
+                    raise FFmpegCancelled(log_message('Immediate stop'))
                 result['processed'] += 1
+                report(log_message('Success: {v0}').format(v0=dst), i)
             except FFmpegCancelled:
-                report(f'Abgebrochen: {src}', i)
+                report(log_message('Cancelled: {v0}').format(v0=src), i)
                 result['aborted'] = True
                 break
             except Exception as exc:
@@ -122,8 +125,8 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
                     result['aborted'] = True
                     break
                 result['failed'] += 1
-                report(f'FEHLER: {src}: {exc}', i)
-    report(f"Ende: verarbeitet={result['processed']}, übersprungen={result['skipped']}, Fehler={result['failed']}")
+                report(log_message('ERROR: {v0}: {v1}').format(v0=src, v1=exc), i)
+    report(log_message('End: processed={v0}, skipped={v1}, errors={v2}').format(v0=result['processed'], v1=result['skipped'], v2=result['failed']))
     return result
 
 

@@ -10,6 +10,111 @@ import traceback
 DEFAULT_MAX_LOGS = 30
 
 
+def debug_logging_enabled(config=None, *, root=None):
+    """Logging.Debug is opt-in. Accept the active job config or load the global JSON."""
+    if config is None:
+        try:
+            import json
+            directory = Path(root) if root is not None else Path(__file__).resolve().parent
+            config = json.loads((directory / 'Media-Buddy.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, TypeError):
+            return False
+    if not isinstance(config, dict):
+        return False
+    settings = config.get('Logging', {})
+    return isinstance(settings, dict) and settings.get('Debug', False) is True
+
+
+# Positively identify detailed diagnostic messages; unclassified messages
+# stay visible rather than risk silently hiding an unfamiliar failure.
+_DEBUG_PREFIXES = (
+    '[HDR STAGE]', '[HDR TIMING]', '[HDR PERFORMANCE]', '[HDR PTS CORRECTION]',
+    '[HDR 223]', '[HDR 222]', '[HDR PREFLIGHT]', '[HDR P7 TIMING]', '[HDR DIAGNOSTIC]',
+    '[PLAN] AUDIO', '[PLAN] STREAMCOPY VIDEO:', '[PLAN] STREAMCOPY:',
+    'VIDEOENTSCHEIDUNG:', 'GRAFIK-EINSTELLUNGEN:', 'VIDEO DECISION:', 'ARTWORK SETTINGS:', 'FAST METADATA ANALYSIS',
+    '[DECODER] TESTING ', '[HDR P7 DECODER] TESTING ',
+    '[MATCH CANDIDATE', '[MATCH]', '[CATALOG SEARCH]', '[RECORDING]', '[YEAR]',
+    '[TRANSLATE]', '[PLOT]', '[ART SOURCE]', '[ARTIST MBID]', '[FANART.TV]',
+    '[ARTIST] ARTWORK SOURCE:', '[ARTWORK]', '[ART WRITE]', '[ARTWORK LOCAL]',
+    '[RELEASE MARKER] QUERYING ', '[ALBUM STRUCTURE]', '[TOOL]',
+    '[SEARCH]', '[ALBUM SEARCH]', '[LYRICS SEARCH]', '[LYRICS CANDIDATE]',
+    '[LYRICS MATCH]', '[LYRICS REFERENCE]', '[LYRICS INPUT]', '[MB ID CHECK]',
+    '[SET ART DIAG]', '[SET ART CHECK]', '[FANART]', '[FILENAME ORDER]',
+    '[MB_METADATA_PROGRESS]', '[DEBUG]', '[QFONT DIAG]',
+    'TIMING ', 'IMAGE ADJUSTMENTS:', 'MKVMERGE: ',
+)
+_PHOTO_IMPORTANT = ('ARCHIVED ORIGINAL:', 'EXISTING OUTPUT PRESERVED:',
+                    'NAMING RECOVERY FILE RETAINED', 'PROCESSED:', 'SKIPPED:',
+                    'LENS CORRECTION SKIPPED:', 'ERROR:', 'WARNING:', 'WARN:')
+
+
+def important_log_line(message):
+    """Safety/error signals that must be recorded even in normal mode."""
+    text = str(message).strip()
+    if not text:
+        return False
+    upper = text.upper()
+    if upper.startswith('[FFMPEG STREAM]'):
+        return bool(re.search(r'\b[1-9]\d* decode errors?\b', text, re.I))
+    if upper.startswith('[FFMPEG PROGRESS]'):
+        return bool(re.search(r'\b(?:dup_frames|drop_frames)=[1-9]\d*\b', text))
+    if upper.startswith('[HDR TIMING]'):
+        return bool(re.search(r'\bexit=-?[1-9]\d*\b', text))
+    if re.search(r'\[[^\]\n]*(?:\bWARN(?:ING|UNG)?\b|\bERROR\b|\bFAILED\b|\bABORT(?:ED)?\b|\bFATAL\b)[^\]\n]*\]', text, re.I):
+        return True
+    if re.search(r'\b(?:FEHLER(?:HAFT)?|WARNUNG|WARN|ABGEBROCHEN|SOFORTABBRUCH|ABBRUCH|FAILED|FAILURE|CORRUPT(?:ED)?|FATAL|EXCEPTION|TRACEBACK|ERROR|WARNING)\b', upper):
+        return True
+    return any(token in upper for token in (
+        'FEHLGESCHLAGEN', 'NICHT VERFÜGBAR', 'NOT AVAILABLE', 'UNAVAILABLE', 'COULD NOT ', 'CANNOT ',
+        'UNABLE TO ', 'NOT VERIFIED', 'UNVERIFIED', 'REVIEW REQUIRED', 'RETAIN ORIGINAL',
+        'FALLING BACK', 'USING NATIVE INPUT DECODER', 'NOT INCLUDED IN FFMPEG',
+    ))
+
+
+def should_log(message, debug=False, *, detail=False, photo=False):
+    """Keep warnings/errors and results in both modes. Filter known verbose details
+    only at the file sink, never at the CLI/progress-event source.
+    """
+    if debug:
+        return True
+    text = str(message).strip()
+    if not text:
+        return False
+    # Strip wrappers used by the wizard and music activity log.
+    for prefix in ('[SCRAPER] ', '[WIZARD] ', 'Musik: ', 'Music: ', 'Music scraper: '):
+        if text.startswith(prefix):
+            text = text[len(prefix):].lstrip()
+    upper = text.upper()
+    # Machine progress messages can contain arbitrary media titles/paths and
+    # are not diagnostic findings; they are forwarded to the GUI separately.
+    if upper.startswith('[MB_METADATA_PROGRESS]'):
+        return False
+    if important_log_line(text):
+        return True
+    if upper.startswith(('[FFMPEG PROGRESS]', '[FFMPEG STREAM]')):
+        return False
+    if upper.startswith('[DECODER]') and 'INPUT DECODER PREFLIGHT:' in upper:
+        return False
+    if upper.startswith('[HDR P7 DECODER]') and 'INPUT DECODER PREFLIGHT:' in upper:
+        return False
+    if detail:
+        return False
+    if photo:
+        # PhotoLab emits structured numerical diagnostics and per-stage timing
+        # through the same callback. Keep only operational outcomes here.
+        return upper.startswith(_PHOTO_IMPORTANT)
+    return not upper.startswith(_DEBUG_PREFIXES)
+
+
+def append_log_line(path, message, debug=False, *, detail=False):
+    """Append one message with a consistent job-level logging mode."""
+    if not should_log(message, debug, detail=detail):
+        return
+    with Path(path).open('a', encoding='utf-8') as out:
+        out.write(_redact(message) + '\n')
+
+
+
 def _redact(value, secrets=()):
     value = str(value)
     for secret in secrets:
@@ -39,9 +144,10 @@ def _console_visible(line):
 
 
 class _Stream:
-    def __init__(self, terminal, logfile, *, stderr=False, secrets=()):
+    def __init__(self, terminal, logfile, *, stderr=False, secrets=(), debug=False):
         self.terminal, self.logfile = terminal, logfile
         self.stderr, self.secrets = stderr, secrets
+        self.debug = debug
         self.pending = ""
 
     @property
@@ -61,8 +167,9 @@ class _Stream:
         while "\n" in self.pending:
             line, self.pending = self.pending.split("\n", 1)
             safe = _redact(line, self.secrets)
-            self.logfile.write(safe + "\n")
-            self.logfile.flush()
+            if self.stderr or should_log(safe, self.debug):
+                self.logfile.write(safe + "\n")
+                self.logfile.flush()
             if self.stderr or _console_visible(safe):
                 self.terminal.write(safe + "\n")
                 self.terminal.flush()
@@ -71,7 +178,8 @@ class _Stream:
     def flush(self):
         if self.pending:
             safe = _redact(self.pending, self.secrets)
-            self.logfile.write(safe)
+            if self.stderr or should_log(safe, self.debug):
+                self.logfile.write(safe)
             if self.stderr or _console_visible(safe):
                 self.terminal.write(safe)
             self.pending = ""
@@ -103,6 +211,7 @@ def run_with_file_logging(main, argv, *, scraper_name, script_dir=None, max_logs
             max_logs = config.get("Logging", {}).get("MaxFiles", DEFAULT_MAX_LOGS)
         except (OSError, ValueError, TypeError, AttributeError):
             max_logs = DEFAULT_MAX_LOGS
+    debug = debug_logging_enabled(root=directory)
     started = datetime.now().astimezone()
     log_dir = directory / "Log"
     try:
@@ -115,12 +224,13 @@ def run_with_file_logging(main, argv, *, scraper_name, script_dir=None, max_logs
         print(f"[WARN] File logging unavailable: {exc}", file=sys.stderr)
         return main(argv)
     stdout, stderr = sys.stdout, sys.stderr
-    out = _Stream(stdout, logfile, secrets=secrets)
-    err = _Stream(stderr, logfile, stderr=True, secrets=secrets)
+    out = _Stream(stdout, logfile, secrets=secrets, debug=debug)
+    err = _Stream(stderr, logfile, stderr=True, secrets=secrets, debug=debug)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             print(f"Scraper started: {started.isoformat(timespec='seconds')}")
             print(f"Log file       : {log_path}")
+            print(f"Logging mode   : {'DEBUG' if debug else 'NORMAL'}")
             try:
                 return main(argv)
             except BaseException:

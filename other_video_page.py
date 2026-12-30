@@ -193,7 +193,7 @@ class OtherVideoPage(QWidget):
         self.start.setEnabled(False);self.stop.setEnabled(True);self.stop_now.setEnabled(True)
         self._running=True
         runtime_ui.started(self,source)
-        activity_event(f'Sonstige Videos: Metadatenbearbeitung gestartet; Quelle={source}')
+        activity_event(f'Other videos: Metadata processing started; Source={source}')
         self.worker=ScraperWorker(self.kind,source,opts)
         self.worker.message.connect(self.log.appendPlainText)
         self.worker.message.connect(self.status.setText)
@@ -225,9 +225,9 @@ class OtherVideoPage(QWidget):
         self.status.setText(_('Immediate stop requested…'))
 
     def done(self,code,stopped):
-        status = 'abgebrochen' if stopped else 'erfolgreich beendet' if code == 0 else f'Fehler (RC={code})'
+        status = 'cancelled' if stopped else 'completed successfully' if code == 0 else f'error (RC={code})'
         self.status.setText(_('Other videos: {status}').format(status=_('Stopped') if stopped else _('Completed successfully') if code == 0 else _('Error (RC={code})').format(code=code)))
-        activity_event(f'Sonstige Videos: Metadatenbearbeitung {status}',
+        activity_event(f'Other videos: Metadata processing {status}',
                        'WARN' if stopped or code else 'INFO')
         self.start.setEnabled(True);self.stop.setEnabled(False);self.stop_now.setEnabled(False)
         self._running=False

@@ -26,8 +26,11 @@ import re
 import shutil
 import sys
 import tempfile
+import os
+from nfo_header import header
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import nfo_reader
 
 
 EPISODE_OPEN_RE = re.compile(r"<episodedetails(?:\s[^>]*)?>", re.IGNORECASE)
@@ -80,7 +83,7 @@ def split_episode_blocks(text: str) -> tuple[str, list[str]]:
 def episode_numbers(block: str) -> tuple[int, int]:
     """Read season and episode from one episodedetails block."""
     try:
-        root = ET.fromstring(block)
+        root = nfo_reader.fromstring(block)
     except ET.ParseError as exc:
         raise ValueError(f"Invalid XML in episodedetails: {exc}") from exc
 
@@ -137,7 +140,15 @@ def write_atomic(path: Path, data: str) -> None:
     try:
         with open(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(data)
-        Path(temp_name).replace(path)
+        # Exclusive publication: never replace an existing file.
+        with path.open('x', encoding='utf-8', newline='') as target:
+            try:
+                target.write(data)
+            except Exception:
+                target.close()
+                path.unlink(missing_ok=True)
+                raise
+        Path(temp_name).unlink()
     except Exception:
         try:
             Path(temp_name).unlink(missing_ok=True)
@@ -149,11 +160,10 @@ def write_atomic(path: Path, data: str) -> None:
 def process_nfo(nfo: Path, dry_run: bool = False, keep_original: bool = False) -> tuple[bool, str]:
     """Split one NFO. Return (changed, message)."""
     try:
-        # newline="" is intentional: keep the original LF/CRLF style.
-        with nfo.open("r", encoding="utf-8-sig", newline="") as fh:
-            text = fh.read()
-    except UnicodeDecodeError as exc:
-        return False, f"SKIP {nfo}: not valid UTF-8 ({exc})"
+        # Keep the original line endings and honor the NFO encoding.
+        text = nfo_reader.read_text(nfo)
+    except (UnicodeError, LookupError) as exc:
+        return False, f"SKIP {nfo}: unreadable XML encoding ({exc})"
 
     try:
         prefix, blocks = split_episode_blocks(text)
@@ -191,11 +201,22 @@ def process_nfo(nfo: Path, dry_run: bool = False, keep_original: bool = False) -
             )
             outputs.append(out_thumb)
 
-    # Never overwrite unrelated existing files.
-    existing = [p for p in outputs if p.exists()]
-    if existing:
-        names = ", ".join(p.name for p in existing)
-        return False, f"SKIP {nfo}: output already exists: {names}"
+    # Existing episode NFOs may contain manual edits. Validate their identity.
+    try:
+        for suffix, block in episodes:
+            target = nfo.with_name(nfo.stem + suffix + nfo.suffix)
+            if target.is_symlink():
+                raise ValueError(f"linked output: {target}")
+            if target.exists():
+                existing_text = nfo_reader.read_text(target)
+                root = nfo_reader.fromstring(existing_text)
+                if root.tag != "episodedetails" or episode_numbers(existing_text) != episode_numbers(block):
+                    raise ValueError(f"conflicting episode NFO: {target}")
+        for target in outputs:
+            if target.is_symlink() or (target.exists() and (not target.is_file() or target.stat().st_size == 0)):
+                raise ValueError(f"invalid output: {target}")
+    except (OSError, ValueError, ET.ParseError) as exc:
+        return False, f"ERROR {nfo}: {exc}"
 
     if dry_run:
         thumb_text = (
@@ -218,11 +239,11 @@ def process_nfo(nfo: Path, dry_run: bool = False, keep_original: bool = False) -
     try:
         # Validate each complete output before writing it.
         for suffix, block in episodes:
-            candidate = prefix + block + final_eol
-            ET.fromstring(candidate)
+            candidate = nfo_reader.valid_xml_text(header() + block + (final_eol or "\n"))
             out_nfo = nfo.with_name(nfo.stem + suffix + nfo.suffix)
-            write_atomic(out_nfo, candidate)
-            created.append(out_nfo)
+            if not out_nfo.exists():
+                write_atomic(out_nfo, candidate)
+                created.append(out_nfo)
 
         # Copy the original local thumbnail once per episode.
         for suffix, _block in episodes:
@@ -230,14 +251,18 @@ def process_nfo(nfo: Path, dry_run: bool = False, keep_original: bool = False) -
                 out_thumb = thumb.with_name(
                     nfo.stem + suffix + "-thumb" + thumb.suffix
                 )
-                shutil.copy2(thumb, out_thumb)
-                created.append(out_thumb)
+                if not out_thumb.exists():
+                    with out_thumb.open('xb') as dst:
+                        created.append(out_thumb)
+                        with thumb.open('rb') as src:
+                            shutil.copyfileobj(src, dst)
 
-        # Keep legacy files if the global settings request both formats.
-        if not keep_original:
-            nfo.unlink()
-            for thumb in thumbnails:
-                thumb.unlink()
+        # Verify all episode files before any legacy removal.
+        for suffix, block in episodes:
+            target = nfo.with_name(nfo.stem + suffix + nfo.suffix)
+            actual = nfo_reader.read_text(target)
+            if nfo_reader.fromstring(actual).tag != 'episodedetails' or episode_numbers(actual) != episode_numbers(block):
+                raise ValueError(f"verification failed: {target}")
 
     except Exception as exc:
         # Best-effort rollback: remove files created by this operation.
@@ -247,6 +272,19 @@ def process_nfo(nfo: Path, dry_run: bool = False, keep_original: bool = False) -
             except OSError:
                 pass
         return False, f"ERROR {nfo}: {exc}"
+
+    # Never roll back valid new files after deleting the old NFO.
+    if not keep_original:
+        try:
+            if nfo.is_symlink() or nfo_reader.read_text(nfo) != text:
+                raise ValueError('legacy NFO changed or is a file link')
+            nfo.unlink()
+            for thumb in thumbnails:
+                thumb.unlink()
+        except Exception as exc:
+            return False, f"ERROR {nfo}: legacy cleanup incomplete: {exc}"
+    if not created and keep_original:
+        return False, f"OK   {nfo}: already converted"
 
     thumb_text = (
         f", {len(thumbnails)} thumbnail(s) x {len(episodes)}"
@@ -265,9 +303,12 @@ def main() -> int:
         action="store_true",
         help="Show what would be changed without modifying files",
     )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--keep-original', action='store_true')
+    group.add_argument('--delete-original', action='store_true')
     args = parser.parse_args()
 
-    folder = args.folder.expanduser().resolve()
+    folder = args.folder.expanduser().absolute()
 
     if not folder.is_dir():
         print(f"ERROR: folder does not exist: {folder}", file=sys.stderr)
@@ -285,6 +326,9 @@ def main() -> int:
     except (ConfigError, TypeError, AttributeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+
+    if args.keep_original or args.delete_original:
+        keep_original = args.keep_original
 
     changed = 0
     skipped = 0

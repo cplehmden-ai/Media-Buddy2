@@ -291,6 +291,39 @@ class MusicTrackPostprocess(QWidget):
         self.pages.setCurrentWidget(self.hierarchy)
         return
 
+    def transfer_to_library(self):
+        # Called from the full album-artist hierarchy only, never from a
+        # music-video artist view or a single-track selection.
+        if self.hierarchy.external_back is not None or self.hierarchy.artist_scope is not None:return
+        api=getattr(self.window(),'http_api',None)
+        if api is None:
+            QMessageBox.warning(self,_('Transfer to library'),_('Enable the HTTP API in integration settings first.'));return
+        if self.hierarchy.dirty and not self.hierarchy.save_nfo():
+            QMessageBox.warning(self,_('Transfer to library'),_('Save the metadata successfully before transferring.'));return
+        folder=self.folder_edit.text().strip()
+        from log_text import display_message
+        try:
+            from music_library_dialog import MusicLibraryDialog,filing_settings
+            from music_library_transfer import compatible
+            from library_transfer_setup import prepare_transfer
+            entries=[p for p in linked_files(Path(folder)) if p.is_file() and p.suffix.lower() in EXTENSIONS]
+            if not entries:return
+            selected=prepare_transfer(api,self,compatible,media_type='music',source_hint=lambda cid:filing_settings(cid)[1])
+            if selected is None:return
+            client,resources=selected
+            try:
+                dlg=MusicLibraryDialog(api,client['client_id'],folder,entries,self,resources=resources)
+                dlg.exec()
+            finally:resources.finish()
+        except (OSError,ValueError,RuntimeError) as exc:
+            QMessageBox.warning(self,_('Transfer to library'),display_message(exc));return
+        self.current=None;self.initial={};self.images={}
+        self.open_folder(folder_override=folder)
+        if dlg.result_message:
+            host=self.window()
+            if hasattr(host,'set_work_status'):
+                host.set_work_status('done');host.set_work_status('log',dlg.result_message)
+
     @staticmethod
     def _track_label(track, info):
         number=(info.get('tracknumber') or '').split('/',1)[0].strip()
@@ -416,12 +449,17 @@ class MusicTrackPostprocess(QWidget):
                 patterns=config.get('Audio',{}).get('Music',{})
                 if not isinstance(patterns,dict):patterns={}
                 destination=destination_for_tags(self.current,values,patterns)
-                destination=destination_for_single_artist(destination,values,patterns)
+                destination=destination_for_single_artist(destination,values,patterns,self.initial,getattr(self.hierarchy,'root',None))
                 # Explicit album assignment of a loose single: move into an album folder.
                 # Existing album folders and their editions are never relocated here.
                 if values.get('album','').strip() and not (self.current.parent/'album.nfo').exists():
                     root=getattr(self.hierarchy,'root',None)
-                    if root and self.current.parent.resolve().parent==Path(root).resolve():
+                    from music_album_scraper import artist_directory_matches
+                    previous_artist=self.initial.get('albumartist') or self.initial.get('artist') or ''
+                    if (root and self.current.parent.resolve()!=Path(root).resolve()
+                            and self.current.parent.resolve().is_relative_to(Path(root).resolve())
+                            and artist_directory_matches(self.current.parent,previous_artist,
+                                {'artist_folder_pattern':patterns.get('ArtistFolderPattern','{albumartist}')})):
                         from music_track_rename import safe_name
                         album_folder=self.current.parent/safe_name(values['album'])
                         destination=album_folder/destination.name

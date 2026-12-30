@@ -2,6 +2,7 @@
 from __future__ import annotations
 import nfo_header
 from gui_i18n import _
+from log_text import display_message
 from postprocess_save_guard import can_autosave, report_save_failure
 
 from postprocess_entry import make_entry
@@ -213,6 +214,9 @@ class MoviePostprocess(QWidget):
         play=QPushButton(_('Play'));play.clicked.connect(self.play);actions.addWidget(play,0,1)
         back=QPushButton(_('Back'));back.clicked.connect(self.leave);actions.addWidget(back,0,2)
         for button in (self.tag,play,back):button.setMinimumWidth(0)
+        self.to_library=QPushButton(_('Transfer all to library'))
+        self.to_library.clicked.connect(self.transfer_to_library)
+        actions.addWidget(self.to_library,1,0,1,3)
         rail_layout.addLayout(actions)
         content.addWidget(rail,0)
         rl.addLayout(content,1)
@@ -374,7 +378,7 @@ class MoviePostprocess(QWidget):
                 QMessageBox.warning(self,_('Movie NFO'),str(exc))
         self._refresh_art()
         if self.views.currentIndex()==2:self.change_view(2)
-    def save_current(self):
+    def save_current(self,strict=False):
         if self.current is None or self.tree is None:return True
         root=self.tree.getroot()
         try:
@@ -403,12 +407,12 @@ class MoviePostprocess(QWidget):
                 if node is not None:node.text=value
                 elif value:ET.SubElement(root,'uniqueid',{'type':kind}).text=value
             path=self.current[1]
-            if not can_autosave(self, path, self.report):return True
+            if not can_autosave(self, path, self.report):return not strict
             temp=path.with_suffix('.nfo.tmp')
-            self.nfo_header.write(tree, temp)
+            nfo_header.write(self.tree, temp)
             os.replace(temp,path);return True
         except (OSError,ValueError) as exc:
-            report_save_failure(self, self.current[1], exc, _('Could not save movie NFO'), self.report);return True
+            report_save_failure(self, self.current[1], exc, _('Could not save movie NFO'), self.report);return not strict
     def change_view(self,index):
         if not self.save_current():return
         self.views.setCurrentIndex(index)
@@ -506,5 +510,46 @@ class MoviePostprocess(QWidget):
             process = subprocess.Popen([str(executable),str(video)])
             print(f'[MOVIE POSTPROCESS DIAG] mpv_started_pid={process.pid}', flush=True)
         except (OSError,ValueError) as exc:QMessageBox.warning(self,_('Play'),str(exc))
+    def transfer_to_library(self):
+        if not self.movies:return
+        api=getattr(self.window(),'http_api',None)
+        if api is None:
+            QMessageBox.warning(self,_('Transfer to library'),_('Enable the HTTP API in integration settings first.'));return
+        if self.worker is not None and self.worker.isRunning():
+            QMessageBox.warning(self,_('Transfer to library'),_('Wait until the current artwork or tagging job is finished.'));return
+        if not self.save_current(strict=True):
+            QMessageBox.warning(self,_('Transfer to library'),_('Save the metadata successfully before transferring.'));return
+        try:
+            from movie_library_dialog import load_rules,load_filing_method,MovieRulesDialog,MovieLibraryDialog
+            from movie_library_transfer import compatible
+            from library_transfer_setup import prepare_transfer
+            def hint(cid):
+                method,source=load_filing_method(cid)
+                return source if method=='local' else ''
+            selected=prepare_transfer(api,self,compatible,source_hint=hint)
+            if selected is None:return
+            client,resources=selected
+            try:
+                cid=client['client_id'];rules=load_rules(cid)
+                method,source=load_filing_method(cid)
+                if (method=='rules' and not rules) or (method=='local' and not source):
+                    dlg=MovieRulesDialog(client,self)
+                    if not dlg.exec():return
+                    rules=load_rules(cid);method,source=load_filing_method(cid)
+                    if (method=='rules' and not rules) or (method=='local' and not source):return
+                folder=self.folder_edit.text()
+                dlg=MovieLibraryDialog(api,cid,folder,list(self.movies),media_patterns(),rules,self,
+                                       local_source=source if method=='local' else None,resources=resources)
+                dlg.exec()
+            finally:resources.finish()
+        except (OSError,ValueError,RuntimeError,ET.ParseError) as exc:
+            QMessageBox.warning(self,_('Transfer to library'),display_message(exc));return
+        self.current=None;self.tree=None
+        self.open_folder(folder_override=folder)
+        if dlg.result_message:
+            host=self.window()
+            if hasattr(host,'set_work_status'):
+                host.set_work_status('done');host.set_work_status('log',dlg.result_message)
+
     def leave(self):
         if self.save_current():self.pages.setCurrentIndex(0)

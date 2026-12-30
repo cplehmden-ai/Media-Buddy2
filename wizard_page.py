@@ -9,7 +9,8 @@ from PySide6.QtGui import QPainter, QColor, QFont
 from PySide6.QtWidgets import QStyle, QStyleOptionProgressBar
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,QGroupBox,QLabel,QLineEdit,
     QBoxLayout,QPushButton,QCheckBox,QComboBox,QSpinBox,QDoubleSpinBox,QFileDialog,QScrollArea,QMessageBox,QToolButton,QFrame,QSizePolicy,QTableWidget,QTableWidgetItem,QHeaderView,QProgressBar)
-from gui_i18n import _, navigation_label, stage_label
+from gui_i18n import _, navigation_label, stage_label, english_navigation_label
+from log_text import display_message, exception_message
 
 from system_actions import available_actions, perform_action
 
@@ -146,7 +147,7 @@ class SeriesWorker(QThread):
             finally:
                 set_cancel_event(None)
         except Exception as exc:
-            result = {'fatal': str(exc)}
+            result = {'fatal': exception_message(exc)}
         self.finished_result.emit(result)
 
 class WizardPage(QWidget):
@@ -560,7 +561,7 @@ class WizardPage(QWidget):
         settings['_global_run']=bool(getattr(self,'_global_controller',None))
         self.worker = SeriesWorker(settings)
         self._running=True
-        activity_event(f"{self.kind}: Verarbeitung gestartet; Quelle={source}; Ziel={target}")
+        activity_event(f"{english_navigation_label(self.kind)}: Processing started; Source={source}; Target={target}")
         self._set_navigation_locked(True)
         self.processing_heading.setText(_('Video transcoding in progress') if self.kind=='Recode' else _('Video remuxing in progress') if self.kind=='Remux' else _('Audio normalization running') if self.kind=='Audio-Normalisieren' else _('Joining videos') if self.kind=='Videos zusammenfügen' else _('Processing music videos') if self.kind=='Musikvideos' else _('Processing movies') if self.kind=='Spielfilme' else _('Processing other videos') if self.kind=='Sonstige Videos' else _('Music processing in progress') if self.kind == 'Musik-Assistent' else _('Music encoding in progress') if self.kind == 'Musik kodieren' else _('TV series processing in progress'))
         self._phase='video'
@@ -595,7 +596,7 @@ class WizardPage(QWidget):
             self.worker.cancel_after_file = False
             self.cancel_button.setText(_('Cancel after current file'))
             self.progress_status.setText(_('Cancellation request withdrawn'))
-            activity_event(f'{self.kind}: Abbruchanforderung zurückgenommen')
+            activity_event(f'{english_navigation_label(self.kind)}: Stop request withdrawn')
             return
         dialog = QMessageBox(self)
         dialog.setIcon(QMessageBox.Icon.Question)
@@ -607,7 +608,7 @@ class WizardPage(QWidget):
         dialog.exec()
         if dialog.clickedButton() is yes_button:
             self.worker.cancel_after_file = True
-            activity_event(f'{self.kind}: Abbruch nach aktueller Datei angefordert', 'WARN')
+            activity_event(f'{english_navigation_label(self.kind)}: Stop after current file requested', 'WARN')
             self.cancel_button.setText(_('Undo cancellation'))
             self.progress_status.setText(_('Cancellation after current file requested …'))
 
@@ -624,7 +625,7 @@ class WizardPage(QWidget):
         dialog.exec()
         if dialog.clickedButton() is yes_button:
             self.worker.immediate_cancel.set()
-            activity_event(f"{self.kind}: Sofortabbruch angefordert", "WARN")
+            activity_event(f"{english_navigation_label(self.kind)}: Immediate stop requested", "WARN")
             self.worker.cancel_after_file = True
             self.cancel_button.setEnabled(False)
             self.immediate_cancel_button.setEnabled(False)
@@ -735,19 +736,19 @@ class WizardPage(QWidget):
         fatal = result.get('fatal')
         aborted = result.get('aborted')
         errors = sum(int(result.get(k, 0)) for k in ('failed', 'tag_errors', 'attachment_errors', 'scraper_errors'))
-        status = "fehlgeschlagen" if fatal else "abgebrochen" if aborted else "mit Fehlern beendet" if errors or result.get("scraper_rc", 0) else "erfolgreich beendet"
+        status = "failed" if fatal else "cancelled" if aborted else "completed with errors" if errors or result.get("scraper_rc", 0) else "completed successfully"
         activity_event(
-            f"{self.kind}: {status}; verarbeitet={result.get('processed', 0)}; "
-            f"übersprungen={result.get('skipped', 0)}; Fehler={errors}; "
-            f"Scraper-RC={result.get('scraper_rc', 0)}; "
-            f"Modul-Log={result.get('log_file', '–')}"
-            + (f"; Ursache={fatal}" if fatal else ""),
+            f"{english_navigation_label(self.kind)}: {status}; processed={result.get('processed', 0)}; "
+            f"skipped={result.get('skipped', 0)}; errors={errors}; "
+            f"Scraper RC={result.get('scraper_rc', 0)}; "
+            f"Module log={result.get('log_file', '–')}"
+            + (f"; cause={fatal}" if fatal else ""),
             "ERROR" if fatal else "WARN" if aborted or errors or result.get("scraper_rc", 0) else "INFO"
         )
 
         if fatal:
             title = _('TV series processing: error')
-            summary = f"{_('Processing failed:')} {fatal}"
+            summary = f"{_('Processing failed:')} {display_message(fatal)}"
         else:
             title = _('TV series processing cancelled') if aborted else (_('TV series processing completed with errors') if errors or result.get('scraper_rc', 0) else _('TV series processing completed'))
             summary = (f"{_('Processed:')} {result.get('processed', 0)}\n"
@@ -763,7 +764,7 @@ class WizardPage(QWidget):
             title = (_('Music encoding failed') if fatal else _('Music encoding cancelled') if aborted else _('Music encoding completed with errors') if errors else _('Music encoding completed'))
             summary = (f"{_('Processed:')} {result.get('processed', 0)}\n"
                        f"{_('Skipped:')} {result.get('skipped', 0)}\n"
-                       f"{_('Processing errors:')} {result.get('failed', 0)}") if not fatal else f"{_('Processing failed:')} {fatal}"
+                       f"{_('Processing errors:')} {result.get('failed', 0)}") if not fatal else f"{_('Processing failed:')} {display_message(fatal)}"
         if self.kind=='Sonstige Videos' and not fatal:
             title = (_('Other videos: cancelled') if aborted else
                      _('Other videos: completed with errors') if errors else
@@ -798,7 +799,7 @@ class WizardPage(QWidget):
         if not aborted:
             action = self.end_action.currentData()
             if action != 'none':
-                activity_event(f'{self.kind}: Endaktion gewählt: {action}')
+                activity_event(f'{english_navigation_label(self.kind)}: End action selected: {action}')
             if action == 'exit':
                 box.finished.connect(lambda _result: self.window().close())
             elif action == 'postprocess' and self.kind == 'Spielfilme':
@@ -873,7 +874,7 @@ class WizardPage(QWidget):
                 # Dialog zuerst schließen, damit eine OS-Aktion nicht die UI blockiert.
                 dialog.accept()
                 try:
-                    activity_event(f"{self.kind}: Endaktion wird ausgeführt: {action}")
+                    activity_event(f"{english_navigation_label(self.kind)}: Executing end action: {action}")
                     perform_action(action)
                 except Exception as exc:
                     QMessageBox.critical(self, _('System action failed'), str(exc))
