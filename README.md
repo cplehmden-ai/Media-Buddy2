@@ -15,8 +15,8 @@ Media-Buddy V2 is a new, Python-based, cross-platform successor to the original 
 - **Post-processing:** Review and correct metadata, choose artwork or video stills, rename files, and update Matroska tags through a graphical interface.
 - **Video checking:** Quickly review processed videos by automatically playing short samples from the middle and end of each file.
 - **Batch processing:** Work through multiple files with minimal intervention. Errors are logged so they can be reviewed afterward.
-- **Music:** Look up artists, albums, and tracks, create metadata files, and collect available artwork.
-- **Pictures:** Resize and rework, retouch, scratcjh and dust removal, automatich orientation and cropping. processing black&whie and color negatves wich many options to corect things.
+- **Music:** Convert and recode audio files, look up artists, albums, and tracks, create metadata files, and collect available artwork.
+- **Pictures:** Resize and rework, retouch, scratch and dust removal, automatic orientation and cropping. processing black&white and color negatves wich many options to corect things.
 - 
 The application is designed to **leave original media files untouched** during normal processing. Input and output locations are kept separate; deletion of originals requires an explicit user action and confirmation.
 
@@ -71,7 +71,7 @@ The tools are not included in this source repository and may be installed in dif
    python Media_Buddy.py
    ```
 
-   Depending on your system, the Python command may be `python3` or `python3.12` instead of `python`.
+   Depending on your system, the Python command may be `python3`  or `python3.12`  instead of `python`.
 
 5. Configure the paths to the external tools and your preferred media input/output directories in the application.
 
@@ -79,6 +79,6 @@ The repository includes compiled support modules for the currently supported pla
 
 ## Development status
 
-**Media-Buddy V2 is still under active development.** This is a public test version, and **not every feature is finished or guaranteed to work correctly**. Some functions may be incomplete, change between releases, or contain bugs. Please keep backups of important media and test new workflows with copies before relying on them for large collections.
+**Media-Buddy V2 is still under active development.**. Some functions may be incomplete, change between releases, or contain bugs. Please keep backups of important media and test new workflows with copies before relying on them for large collections.
 
 For more information about the project, visit [Media-Buddy V2 on Buddy Tools](https://buddytools.de/media-buddy-v2/).
