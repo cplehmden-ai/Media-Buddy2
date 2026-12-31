@@ -82,7 +82,7 @@ jobs:
           --output-dir "${{ runner.temp }}/mb-core-release"
 
       - name: Upload compiled extension only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: mb_core-cp312-${{ matrix.target }}
           path: |
