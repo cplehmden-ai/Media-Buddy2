@@ -53,11 +53,18 @@ class BatchThread(QThread):
                         else:
                             if not initialized:
                                 initializing=True
-                                exe=get_tool('exiftool'); engine=Orientation() if cfg['Orientation'] else None
+                                from photo_model_manager import model_path
+                                exe=get_tool('exiftool')
+                                if cfg['Orientation']:
+                                    orientation_path=model_path('orientation')
+                                    engine=Orientation(orientation_path)
+                                    log(f'AI model (orientation): {orientation_path}',info=True)
                                 if cfg['Master']: import pyjpegxl
                                 if cfg['Dust'] and cfg['Mode'] in ('bw','color'):
                                     from photo_lab.photo_ai_retouch import session
-                                    session()
+                                    dust_path=model_path('dust')
+                                    session(dust_path)
+                                    log(f'AI model (dust): {dust_path}',info=True)
                                 initialized=True; initializing=False
                             a=develop(path,cfg,engine,log)
                             b=proxy8(fit(a,320,240)); h,w=b.shape[:2]; self.preview.emit(QImage(b.tobytes(),w,h,w*3,QImage.Format.Format_RGB888).copy())
@@ -103,7 +110,10 @@ class PhotoRunPage(StandardProgressPage):
     kind='Photos'
     def __init__(self,entry,cfg):
         labels={'none':_('No action'),'exit':_('Exit program'),'standby':_('Standby'),'hibernate':_('Hibernate'),'shutdown':_('Shut down')}
-        super().__init__(_('Photo processing'),[(k,labels[k]) for k in available_actions()],entry)
+        labels['postprocess']=_('Open post-processing')
+        actions=available_actions()
+        actions.insert(1,'postprocess')
+        super().__init__(_('Photo processing'),[(k,labels[k]) for k in actions],entry)
         self.entry=entry; self.stage.setText(_('Analyzing photos …'))
         layout=self.layout(); layout.itemAt(2).widget().setText(_('Folder progress')); layout.itemAt(4).widget().setText(_('Overall progress'))
         old=self.current_progress; self.current_progress=ContrastProgressBar(); _style_progress(self.current_progress)
@@ -156,8 +166,19 @@ class PhotoRunPage(StandardProgressPage):
         if not (fatal or cancel):
             timer=QTimer(box); timer.setSingleShot(True); timer.timeout.connect(box.accept); timer.start(8000)
             if action=='exit': box.finished.connect(lambda _:win.close())
+            elif action=='postprocess':
+                folder=self.thread.cfg['Folder']
+                box.finished.connect(lambda _, folder=folder: self.open_postprocess(win,folder))
             elif action in ('standby','hibernate','shutdown'): box.finished.connect(lambda _:WizardPage._show_power_countdown(self,action))
         box.open()
+    def open_postprocess(self,win,folder):
+        if not hasattr(win,'open_photo_postprocess_for_folder'):
+            QMessageBox.warning(self,_('Post-processing'),_('Unavailable'))
+            return
+        # result is emitted last in BatchThread.run; finish before unlocking navigation.
+        self.thread.wait()
+        self.entry.restore_setup()
+        win.open_photo_postprocess_for_folder(folder)
     def return_to_setup(self):
         if self.thread.isRunning(): return
         self.entry.restore_setup()

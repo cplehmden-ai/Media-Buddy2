@@ -6,11 +6,15 @@ import cv2
 import numpy as np
 from PIL import Image
 
+def session(path=None):
+    if path is None:
+        path=model_path('dust')
+    return _session(str(path))
+
 @lru_cache(maxsize=1)
-def session():
+def _session(path):
     import onnxruntime as ort
-    path=model_path('dust')
-    return ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
+    return ort.InferenceSession(path, providers=['CPUExecutionProvider'])
 
 def probability(rgb, tiled=False, infer=None):
     g=np.asarray(Image.fromarray(rgb).convert('L')); h,w=g.shape
