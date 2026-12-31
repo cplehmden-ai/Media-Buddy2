@@ -3,12 +3,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 from .decision import consensus
+from photo_model_manager import model_path
 
 MODEL = Path(__file__).with_name('orientation_model_v2_0.9882.onnx')
 ANGLES = ('0°', '90° rechts', '180°', '90° links')
 
 class Orientation:
-    def __init__(self, path=MODEL):
+    def __init__(self, path=None):
+        if path is None:
+            path = model_path('orientation')
         self.net = cv2.dnn.readNetFromONNX(str(path))
 
     def predict(self, rgb):

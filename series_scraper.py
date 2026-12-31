@@ -15,6 +15,7 @@ This second test writes episode NFO files only:
 """
 
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import nfo_header
 from linked_media_walk import linked_files, linked_walk
 
@@ -381,7 +382,7 @@ def process_episode_chapters(video_path, keys, ids, series, episode_tvdb_id=None
 
     names = [series.get(k) for k in ('name', 'original_name', 'slug') if series.get(k)]
     year = str(series.get('firstAired') or series.get('first_air_date') or '')[:4]
-    manager = ConfigManager(Path(__file__).parent)
+    manager = ConfigManager(DATA_ROOT)
     try:
         download_tv_chapters(video_path, manager,
                              episode_tvdb_id=episode_tvdb_id,
@@ -398,7 +399,7 @@ def load_test15_config():
     global RENAME_FILES, CREATE_SEASON_FOLDER, RENAME_PATTERN, EPISODE_SCHEME, SEASON_FOLDER_PREFIX, MULTI_NFO_MODE
     global SEASON_FOLDER_SPECIAL, CREATE_MISSING_EPISODE_NFO, RENAME_SERIES_FOLDER, AUTO_TRANSLATE_PLOTS
     global DOWNLOAD_IMAGES, DOWNLOAD_EPISODE_IMAGES, LANGUAGE, LANGUAGE_SHORT, TMDB_LANGUAGE
-    manager = ConfigManager(Path(__file__).parent)
+    manager = ConfigManager(DATA_ROOT)
     CONFIG = manager.effective
     LANGUAGE_SHORT = CONFIG.get("Language", "de")
     LANGUAGE = CONFIG.get("Language_ThreeLetter", "deu")

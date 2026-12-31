@@ -1,5 +1,6 @@
 """Shared Media-Buddy console/file logging, standard library only."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import contextlib
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ def debug_logging_enabled(config=None, *, root=None):
     if config is None:
         try:
             import json
-            directory = Path(root) if root is not None else Path(__file__).resolve().parent
+            directory = Path(root) if root is not None else DATA_ROOT
             config = json.loads((directory / 'Media-Buddy.json').read_text(encoding='utf-8-sig'))
         except (OSError, ValueError, TypeError):
             return False
@@ -203,7 +204,7 @@ def _cleanup(directory, max_logs):
 
 def run_with_file_logging(main, argv, *, scraper_name, script_dir=None, max_logs=None, secrets=()):
     """Run scraper with timestamped UTF-8 log under scriptdir/Log."""
-    directory = Path(script_dir) if script_dir else Path(__file__).resolve().parent
+    directory = Path(script_dir) if script_dir else DATA_ROOT
     if max_logs is None:
         try:
             import json

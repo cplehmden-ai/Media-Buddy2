@@ -1,6 +1,7 @@
 """Integration settings for server-neutral resource groups (Tests 293–293b)."""
 from __future__ import annotations
 
+from app_paths import DATA_ROOT
 from pathlib import Path
 import queue
 import threading
@@ -18,7 +19,7 @@ from resource_configuration import (FILE_NAME, MAX_GROUPS, MAX_MARKERS, Resource
 from resource_marker import run_action, check_markers
 from source_catalog import FILE_NAME as CATALOG_FILE, read_catalog
 
-CONFIG = Path(__file__).resolve().with_name(FILE_NAME)
+CONFIG = DATA_ROOT / FILE_NAME
 TEST_OWNER = 'manual-resource-test'
 
 

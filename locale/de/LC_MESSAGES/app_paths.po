@@ -1,0 +1,11 @@
+msgid ""
+msgstr "Project-Id-Version: Media-Buddy installed paths\nContent-Type: text/plain; charset=UTF-8\nLanguage: de\n"
+
+msgid "User folder Tools/"
+msgstr "Benutzerordner Tools/"
+
+msgid "User folder Tools/ (fallback)"
+msgstr "Benutzerordner Tools/ (Fallback)"
+
+msgid "Jellyfin-FFmpeg (fallback)"
+msgstr "Jellyfin-FFmpeg (Fallback)"

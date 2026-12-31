@@ -2,6 +2,7 @@
 New films and same-path replacements only. Relocations require a separately
 verified playback-state migration and are deliberately deferred.
 """
+from app_paths import DATA_ROOT
 from dataclasses import dataclass
 from collections import defaultdict
 from pathlib import Path
@@ -27,7 +28,7 @@ from series_library_transfer import (Target, fingerprint, copy_verified, install
 from artwork_naming import names_for
 from configuration_store import effective
 
-ROOT=Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 EXT_ART={'.jpg','.jpeg','.png','.webp','.tbn'}
 TRAILER_EXT={'.mkv','.mp4','.avi','.mov','.webm','.m4v','.ts','.mpg'}
 ROLE_SUFFIXES={'poster','fanart','banner','landscape','thumb','clearlogo','clearart',

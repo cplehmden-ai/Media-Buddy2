@@ -1,6 +1,7 @@
 """Media-Buddy V2 – Test 122a: eigenständiges GUI-Grundgerüst (PySide6)."""
 from __future__ import annotations
 
+from app_paths import DATA_ROOT, ensure_data_directories
 import sys
 import os
 import json
@@ -165,7 +166,7 @@ class LanguageSettingsPage(QWidget):
         logging_group = QGroupBox(_('Logging'))
         logging_layout = QVBoxLayout(logging_group)
         self.debug_log = QCheckBox(_('Enable debug logging'))
-        self.debug_log.setChecked(debug_logging_enabled(root=ROOT))
+        self.debug_log.setChecked(debug_logging_enabled(root=DATA_ROOT))
         self.debug_log.setToolTip(_('Save detailed diagnostic information. Warnings and errors are always logged.'))
         logging_layout.addWidget(self.debug_log)
         layout.addWidget(logging_group)
@@ -189,8 +190,8 @@ class LanguageSettingsPage(QWidget):
         try:
             save_languages({key: combo.currentData() for key, combo in self.fields.items()})
             enabled = self.debug_log.isChecked()
-            if enabled != debug_logging_enabled(root=ROOT):
-                update_values(ROOT / 'Media-Buddy.json', {'Logging.Debug': enabled})
+            if enabled != debug_logging_enabled(root=DATA_ROOT):
+                update_values(DATA_ROOT / 'Media-Buddy.json', {'Logging.Debug': enabled})
             from activity_log import set_debug_logging
             set_debug_logging(enabled)
         except (OSError, ConfigurationError) as exc:
@@ -322,7 +323,7 @@ class MainWindow(QMainWindow):
         # QSettings restoration must work even if the legacy JSON is absent.
         saved = {}
         try:
-            saved = json.loads((ROOT / "wizard_gui_settings.json").read_text(encoding="utf-8"))
+            saved = json.loads((DATA_ROOT / "wizard_gui_settings.json").read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             pass
         prefs = QSettings("BuddyTools", "Media-Buddy-V2")
@@ -864,7 +865,7 @@ class MainWindow(QMainWindow):
                 page.save(silent=True)
         try:
             from batch_settings import write_settings
-            path = ROOT / "wizard_gui_settings.json"
+            path = DATA_ROOT / "wizard_gui_settings.json"
             data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             data["LastMainTab"] = self._active_section
             data["LastSubTab"] = self._active_page
@@ -984,7 +985,7 @@ def _configuration_repair_dialog(error):
     # Select the actual damaged file, not just the first file in the list.
     def check_all():
         for name in DEFAULTS:
-            path = ROOT / name
+            path = DATA_ROOT / name
             if path.exists():
                 try:
                     load_raw(path)
@@ -1052,31 +1053,36 @@ def _install_qfont_diagnostics():
 
 
 def main():
+    app = QApplication(sys.argv)
+    try:
+        ensure_data_directories()
+    except OSError as exc:
+        QMessageBox.critical(None, _('Configuration error'), str(exc))
+        return 1
     from log_archive import rotate
     from activity_log import start as start_activity, stop as stop_activity
-    errors, can_start = rotate(ROOT, retention_months=6)
+    errors, can_start = rotate(DATA_ROOT, retention_months=6)
     if can_start:
         try:
-            start_activity(ROOT)
+            start_activity(DATA_ROOT)
             for error in errors:
                 activity_event(f'Log archiving: {error}', 'WARN')
         except OSError as exc:
             print(f'[WARN] Activity log unavailable: {exc}', file=sys.stderr)
     else:
         print('[WARN] Vorheriges allgemeines Log konnte nicht archiviert werden.', file=sys.stderr)
-    app = QApplication(sys.argv)
     install_qt_translation(app)
     _install_qfont_diagnostics()
     app.aboutToQuit.connect(stop_activity)
     app.setApplicationName("Media-Buddy V2")
     app.setWindowIcon(QIcon(str(ROOT / "assets" / "media_buddy_icon.png")))
     try:
-        created = ensure_configuration(ROOT)
+        created = ensure_configuration(DATA_ROOT)
     except SettingsError as exc:
         if not _configuration_repair_dialog(exc):
             return 1
         try:
-            created = ensure_configuration(ROOT)
+            created = ensure_configuration(DATA_ROOT)
         except SettingsError as second:
             QMessageBox.critical(None, _('Configuration error'), str(second))
             return 1
@@ -1089,6 +1095,13 @@ def main():
                              QMessageBox.StandardButton.Ok)
         QTimer.singleShot(5000, dialog.accept)
         dialog.exec()
+    # PhotoLab model binaries are stored outside the installation directory.
+    # This optional setup must not prevent use of the other Media-Buddy modules.
+    try:
+        from photo_model_setup import setup_photo_models
+        setup_photo_models()
+    except Exception as exc:
+        activity_event(f"PhotoLab model setup unavailable: {exc}", "WARN")
     window = MainWindow()
     # Optional LAN API. Its worker threads access only the standalone state,
     # never Qt widgets or the media processing engines.
@@ -1096,8 +1109,8 @@ def main():
         from media_buddy_api import MediaBuddyAPI
         from source_catalog import SourceCatalog, FILE_NAME as SOURCE_CATALOG_FILE
         window.http_api = MediaBuddyAPI.from_config(
-            load_raw(ROOT / "Media-Buddy.json").get("HttpAPI", {}),
-            source_catalog=SourceCatalog(ROOT / SOURCE_CATALOG_FILE, logger=activity_event))
+            load_raw(DATA_ROOT / "Media-Buddy.json").get("HttpAPI", {}),
+            source_catalog=SourceCatalog(DATA_ROOT / SOURCE_CATALOG_FILE, logger=activity_event))
         if window.http_api is not None:
             window.http_api.state.set_view(window._active_section, window._active_page)
             app.aboutToQuit.connect(window.http_api.stop)
@@ -1117,7 +1130,7 @@ def main():
     # load Paho/keyring, and broker I/O always happens in background threads.
     try:
         from mqtt_service import MQTTService
-        window.mqtt_service = MQTTService.from_config(ROOT / "Media-Buddy.json",
+        window.mqtt_service = MQTTService.from_config(DATA_ROOT / "Media-Buddy.json",
                                                      translate=_, logger=activity_event)
         if window.mqtt_service is not None:
             window._update_mqtt_work()

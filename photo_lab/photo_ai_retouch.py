@@ -1,5 +1,5 @@
 """Experimental R69: Spotless Film probability mask, CPU only."""
-from pathlib import Path
+from photo_model_manager import model_path
 from functools import lru_cache
 import time
 import cv2
@@ -9,8 +9,7 @@ from PIL import Image
 @lru_cache(maxsize=1)
 def session():
     import onnxruntime as ort
-    path=Path(__file__).with_name('UNetDust.onnx')
-    if not path.is_file(): raise FileNotFoundError(f'Modell fehlt: {path}')
+    path=model_path('dust')
     return ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
 
 def probability(rgb, tiled=False, infer=None):

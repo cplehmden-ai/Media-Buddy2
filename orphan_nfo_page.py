@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import QSettings,QThread,Signal,Qt
@@ -12,7 +13,7 @@ class Worker(QThread):
     def __init__(self,root,items=None,parent=None):
         super().__init__(parent); self.root=root; self.items=items
     def run(self):
-        log=Path(__file__).resolve().parent/'Log'/f'orphan_nfo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
+        log=DATA_ROOT / 'Log'/f'orphan_nfo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
         try:
             log.parent.mkdir(exist_ok=True)
             with log.open('x',encoding='utf-8') as out:

@@ -1,4 +1,5 @@
 """Archive original directory entries without replacing or changing contents."""
+from app_paths import DATA_ROOT
 from photo_formats import is_raw
 from pathlib import Path
 import os
@@ -15,7 +16,7 @@ def settings(c):
 
 def current():
     from configuration_store import effective
-    return settings(effective(Path(__file__).with_name('Media-Buddy.json')).get('PhotoArchive',{}))
+    return settings(effective((DATA_ROOT / 'Media-Buddy.json')).get('PhotoArchive',{}))
 
 def archive(photo,cfg,log):
     from photo_scan import RAW_EXT

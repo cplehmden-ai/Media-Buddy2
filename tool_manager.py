@@ -4,12 +4,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+from app_paths import DATA_ROOT
 
 ROOT = Path(__file__).resolve().parent
 TOOL_NAMES = ('ffmpeg', 'ffprobe', 'mkvmerge', 'mkvpropedit', 'mkvextract', 'dovi_tool', 'hdr10plus_tool', 'exiftool', 'mpv')
 
 def _config():
-    path = ROOT / 'Media-Buddy.json'
+    path = DATA_ROOT / 'Media-Buddy.json'
     if not path.is_file():
         return {}
     with path.open('r', encoding='utf-8-sig') as handle:
@@ -38,28 +40,49 @@ def _candidate(value, name):
         return shutil.which(value)
     return None
 
-def find_tool(name, configured=None):
-    """Return (path, source) or (None, reason); never discard invalid user settings."""
+def _automatic_folders(name):
+    # A native Jellyfin build uses the host's matching Intel/VAAPI libraries.
+    # Prefer it to a portable Linux FFmpeg if both binaries are present.
+    if sys.platform.startswith("linux") and name in ("ffmpeg", "ffprobe"):
+        jellyfin = Path("/usr/lib/jellyfin-ffmpeg")
+        if all(_candidate(str(jellyfin), binary) for binary in ("ffmpeg", "ffprobe")):
+            yield jellyfin, "Jellyfin-FFmpeg"
+    seen = set()
+    for root, label in ((DATA_ROOT, "Benutzerordner Tools/" if DATA_ROOT != ROOT else "Projektordner Tools/"), (ROOT, "Projektordner Tools/")):
+        for folder in (root / "Tools", root / "Tools" / "bin"):
+            if folder not in seen:
+                seen.add(folder)
+                yield folder, label
+
+
+def tool_candidates(name, configured=None):
+    """Yield explicit choice and all automatic candidates, in priority order."""
     name = str(name)
     if configured is None:
-        data = _config()
-        configured = (data.get('Tools') or {}).get(name, '')
+        configured = (_config().get("Tools") or {}).get(name, "")
     if configured:
         result = _candidate(configured, name)
         if result:
-            return result, 'Konfiguration'
-        # A Windows-only path on Linux should not prevent system discovery.
-        issue = 'Konfigurierter Pfad nicht gefunden; Fallback verwendet'
-    else:
-        issue = 'Nicht gefunden'
-    for folder in (ROOT / 'Tools', ROOT / 'Tools' / 'bin'):
+            yield result, "Konfiguration"
+    suffix = " (Fallback)" if configured else ""
+    for folder, label in _automatic_folders(name):
         result = _candidate(str(folder), name)
         if result:
-            return result, 'Projektordner Tools/' + (' (Fallback)' if configured else '')
-    result = shutil.which(name) or (shutil.which(name + '.exe') if os.name == 'nt' else None)
+            yield result, label + suffix
+    result = shutil.which(name) or (shutil.which(name + ".exe") if os.name == "nt" else None)
     if result:
-        return result, 'System-PATH' + (' (Fallback)' if configured else '')
-    return None, issue
+        yield result, "System-PATH" + suffix
+
+
+def find_tool(name, configured=None):
+    """Return (path, source), or (None, reason). Never change user settings."""
+    name = str(name)
+    if configured is None:
+        configured = (_config().get("Tools") or {}).get(name, "")
+    return next(tool_candidates(name, configured),
+                (None, "Konfigurierter Pfad nicht gefunden; Fallback verwendet"
+                 if configured else "Nicht gefunden"))
+
 
 def get_tool(name: str, configured: str | None = None) -> str:
     path, source = find_tool(name, configured)

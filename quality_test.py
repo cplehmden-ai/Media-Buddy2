@@ -1,4 +1,5 @@
 """Seven quality levels from one losslessly extracted, keyframe-aligned sample."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 import json, random, tempfile, shutil, re, time
 from datetime import datetime
@@ -9,7 +10,7 @@ from recode_file import recode_file
 from recode_mission import make_mission
 from recode_controller import VIDEO_EXT
 from video_output_policy import effective_suffix
-ROOT=Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 MARK='_QualityTest_'
 
 def sources(folder):
@@ -27,7 +28,7 @@ def sample_start(tools, src, duration, origin):
 
 def batch(folder, progress, phase, stop, immediate):
     files=sources(folder); total=len(files)*7; done=failed=0; cancelled=False
-    logdir=ROOT/'Log'; logdir.mkdir(exist_ok=True)
+    logdir=ROOT/'Log'; logdir.mkdir(parents=True, exist_ok=True)
     logfile=logdir/f'quality_test_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
     cfg=effective(ROOT/'Media-Buddy.json'); opt=cfg['Recode']; opt['AutoQualityStepDown']=False; opt['VideoMode']='recode'; opt['ForceStreamCopy']=False; opt['ForceAudioRecode']=False; opt.setdefault('Cutlist',{})['Enabled']=False
     debug=debug_logging_enabled(cfg)

@@ -3,6 +3,7 @@
 The selected source is the sole destination. Files already organized by the
 scraper keep their logical relative paths in local-structure mode.
 """
+from app_paths import DATA_ROOT
 from collections import Counter
 import json
 import os
@@ -37,7 +38,7 @@ ALBUM_SUPPORT_SUFFIXES = {'.nfo','.jpg','.jpeg','.png','.webp','.gif','.bmp','.t
                           '.lrc','.txt','.cue','.log','.m3u','.m3u8','.sfv','.md5','.sha1',
                           '.sha256','.accurip','.pdf','.ico'}
 ALBUM_CACHE_FILES = {'thumbs.db','desktop.ini','.ds_store'}
-ROOT = Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 
 def sources(client):
     return [Target(lid,sid,i,p,source['name'],(),False)

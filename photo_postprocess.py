@@ -1,4 +1,5 @@
 """Test 246: read-only master browser; no image writes."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 from collections import OrderedDict
 from PySide6.QtCore import Qt, QSettings, QSize, QPointF, QRectF, QEvent, QObject, Signal, QRunnable, QThreadPool, QTimer
@@ -413,7 +414,7 @@ class PhotoPostprocess(QWidget):
             cfg={**DEFAULT,**(recipe['settings'] if recipe else {})}
             if recipe is None:
                 from configuration_store import effective
-                cfg.update({k:v for k,v in effective(Path(__file__).with_name('Media-Buddy.json')).get('PhotoWizard',{}).items() if k in DEFAULT})
+                cfg.update({k:v for k,v in effective((DATA_ROOT / 'Media-Buddy.json')).get('PhotoWizard',{}).items() if k in DEFAULT})
                 from PySide6.QtWidgets import QInputDialog
                 modes=['positive','bw','color','slide']; labels=[_('Normal photo'),_('Black and white negative'),_('Color negative'),_('Slide')]
                 choice,ok=QInputDialog.getItem(self,_('Original processing type'),_('No processing metadata. Other settings are taken from the photo assistant.'),labels,modes.index(cfg['Mode']),False)

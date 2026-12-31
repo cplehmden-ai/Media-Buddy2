@@ -1,4 +1,5 @@
 """Durable per-master edit jobs; staged output and restartable publication."""
+from app_paths import DATA_ROOT
 import os, json, hashlib, re, tempfile
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def safe(p):
 
 def current_distance():
     from configuration_store import effective
-    value=float(effective(Path(__file__).with_name("Media-Buddy.json")).get("PhotoWizard",{}).get("Distance",0.8))
+    value=float(effective((DATA_ROOT / "Media-Buddy.json")).get("PhotoWizard",{}).get("Distance",0.8))
     if not 0 <= value <= 15: raise ValueError("Invalid JXL distance")
     return value
 

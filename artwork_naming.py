@@ -1,5 +1,6 @@
 """Shared HTPC artwork naming. No media originals are modified."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import json
 import shutil
 from pathlib import Path
@@ -11,7 +12,7 @@ PRESETS = {
 }
 
 def active_presets(config_path=None):
-    config_path = Path(config_path) if config_path else Path(__file__).resolve().parent / 'Media-Buddy.json'
+    config_path = Path(config_path) if config_path else DATA_ROOT / 'Media-Buddy.json'
     try:
         value = json.loads(config_path.read_text(encoding='utf-8')).get('VideoSettings', {}).get('ArtworkNamingPresets', ['kodi'])
     except (OSError, ValueError, TypeError):

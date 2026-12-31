@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import QSettings, QThread, Signal, Qt
@@ -15,7 +16,7 @@ class ConverterThread(QThread):
         self.folder, self.keep = folder, keep
     def run(self):
         done = skipped = errors = 0
-        log = Path(__file__).resolve().parent / 'Log' / f'multi_nfo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
+        log = DATA_ROOT / 'Log' / f'multi_nfo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
             with log.open('x', encoding='utf-8') as out:

@@ -1,5 +1,6 @@
 """Other-video wizard orchestration. Never changes or deletes source files."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from log_text import log_message, display_message
 from linked_media_walk import linked_files
 from original_cleanup import start_run, add_success
@@ -37,7 +38,7 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
     if not target.is_dir(): raise ValueError(log_message('Target folder does not exist'))
     files = find_videos(source)
     if not files: raise ValueError(log_message('No supported video files found in the source folder'))
-    cfg_file = Path(__file__).with_name('Media-Buddy.json')
+    cfg_file = (DATA_ROOT / 'Media-Buddy.json')
     config = json.loads(cfg_file.read_text(encoding='utf-8-sig'))
     debug = debug_logging_enabled(config)
     configured_suffix(config)  # validate selected container
@@ -52,7 +53,7 @@ def run_other_video_wizard(settings: dict, notify=lambda *args: None, stop_reque
     count = {'processed': 0, 'failed': 0, 'skipped': 0, 'tagged': 0, 'tag_errors': 0, 'attachments': 0, 'attachment_errors': 0, 'scraped': 0, 'scraper_skipped': 0, 'scraper_errors': 0}
     processed_outputs = []
     import other_video_scraper
-    log_dir = Path(__file__).resolve().parent / 'Log'
+    log_dir = DATA_ROOT / 'Log'
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / ('wizard_other_videos_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.log')
     def report(message, index=0, total=0):

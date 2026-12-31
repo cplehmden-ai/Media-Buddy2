@@ -1,4 +1,5 @@
 """Two-folder music assistant reusing the standard wizard progress and end actions."""
+from app_paths import DATA_ROOT
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QWidget,QFormLayout,QComboBox,QDoubleSpinBox,QCheckBox,QLabel,QMessageBox
 from gui_i18n import _
@@ -66,7 +67,7 @@ class MusicWizardPage(WizardPage):
         for key,(codec,quality,gain) in self.profiles.items():
             data[key]={'codec':codec.currentData(),'quality':quality.currentIndex()+1,'gain':gain.value()}
         from configuration_store import effective
-        config=effective(Path(__file__).with_name('Media-Buddy.json'))
+        config=effective((DATA_ROOT / 'Media-Buddy.json'))
         wizard=config.get('Audio',{}).get('MusicWizard',{})
         data['whitelist_enabled']=wizard.get('WhitelistEnabled',True)
         data['music_whitelist']=wizard.get('CodecWhitelist',['flac','mp3','opus'])

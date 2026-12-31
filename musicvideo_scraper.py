@@ -5,6 +5,7 @@ Kodi metadata.musicvideos.python inspired: TheAudioDB track search, optional
 Last.fm enrichment, NFO and artwork. No Kodi runtime dependency.
 """
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import nfo_header
 from linked_media_walk import linked_files
 import fnmatch
@@ -639,7 +640,7 @@ def save_art(session, track, video, cfg, timeout, lastfm=None, artist=None, api=
 def main(argv, *, wizard_overrides=None, completed_paths=None):
     try:
         root = parse_args(argv)
-        cfg = ConfigManager(Path(__file__).resolve().parent, 'musicvideo_scraper_config.json')
+        cfg = ConfigManager(DATA_ROOT, 'musicvideo_scraper_config.json')
         if wizard_overrides:
             from config_manager import _merge
             cfg.effective = _merge(cfg.effective, wizard_overrides)

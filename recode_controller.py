@@ -1,5 +1,6 @@
 """Independent recode-only batch controller. Source files are read-only."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from log_text import log_message, display_message
 from linked_media_walk import linked_files
 import json
@@ -29,7 +30,7 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
     files = find_videos(source)
     if not files:
         raise ValueError(log_message('No supported videos in the source folder'))
-    cfg = json.loads(Path(__file__).with_name('Media-Buddy.json').read_text(encoding='utf-8-sig'))
+    cfg = json.loads((DATA_ROOT / 'Media-Buddy.json').read_text(encoding='utf-8-sig'))
     configured_suffix(cfg)  # validate before starting batch
     debug = debug_logging_enabled(cfg)
     recode = cfg['Recode']
@@ -77,8 +78,8 @@ def _run_batch(settings, notify=lambda *a: None, stop_requested=lambda: False, i
             opt.setdefault('Audio', {})['Languages'] = audio_languages
         if settings['subtitle_optimizer']:
             opt.setdefault('Subtitles', {})['Languages'] = sub_languages
-    logdir = Path(__file__).with_name('Log')
-    logdir.mkdir(exist_ok=True)
+    logdir = (DATA_ROOT / 'Log')
+    logdir.mkdir(parents=True, exist_ok=True)
     logfile = logdir / (('remux_batch_' if remux else 'audio_normalize_batch_' if normalize_audio else 'recode_batch_') + datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.log')
     result = {'processed': 0, 'failed': 0, 'skipped': 0, 'log_file': str(logfile)}
     def report(message, i=0):

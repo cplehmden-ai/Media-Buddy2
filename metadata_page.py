@@ -1,5 +1,6 @@
 """Standalone metadata pages: shared one-folder layout, independent scraper execution."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from pathlib import Path
 import subprocess
 import sys
@@ -134,7 +135,7 @@ class MetadataPage(QWidget):
         inner=QWidget();lay=QVBoxLayout(inner)
         # Use the same effective defaults as the scrapers, not a potentially absent JSON file.
         try:
-            config=ConfigManager(ROOT, CONFIGS[kind]).effective
+            config=ConfigManager(DATA_ROOT, CONFIGS[kind]).effective
         except Exception:
             config={}
         # The metadata pages mirror the wizard layout, but retain independent

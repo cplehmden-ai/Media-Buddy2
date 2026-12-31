@@ -1,4 +1,5 @@
 """Conservative, read-only scan; explicit, revalidated deletion of NFOs only."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 from dataclasses import dataclass
 import argparse
@@ -21,7 +22,7 @@ class Candidate:
 
 
 def extensions():
-    values = _read_json(Path(__file__).resolve().parent / 'Media-Buddy.json').get('FileExtensions')
+    values = _read_json(DATA_ROOT / 'Media-Buddy.json').get('FileExtensions')
     if not isinstance(values,list) or not values or not all(isinstance(v,str) and v.lstrip('*.') for v in values):
         raise ConfigError('Invalid FileExtensions')
     return {'.'+v.lstrip('*.').casefold() for v in values} | {'.stub'}

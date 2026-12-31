@@ -1,4 +1,5 @@
 """Test 205: music navigation and local NFO/artwork preview; no collection-wide edits."""
+from app_paths import DATA_ROOT
 import nfo_header
 from artwork_file_dialog import select_artwork_file
 from pathlib import Path
@@ -605,7 +606,7 @@ class MusicHierarchy205(QWidget):
         # records, rather than creating duplicate artists at the scan root.
         from configuration_store import effective
         from music_album_scraper import artist_directory_matches
-        config=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{})
+        config=effective((DATA_ROOT / 'Media-Buddy.json')).get('Audio',{})
         music=config.get('Music',{})
         opts={'artist_folder_pattern':music.get('ArtistFolderPattern','{albumartist}')}
         candidates=[self.root/name]
@@ -686,7 +687,7 @@ class MusicHierarchy205(QWidget):
         """Use the configured music folder naming pattern, not a hardcoded name."""
         from configuration_store import effective
         from music_track_rename import safe_name
-        music=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{}).get('Music',{})
+        music=effective((DATA_ROOT / 'Media-Buddy.json')).get('Audio',{}).get('Music',{})
         if not isinstance(music,dict):music={}
         pattern=str(music.get('AlbumFolderPattern','{year} - {album}') or '').strip()
         if not pattern:return None
@@ -725,7 +726,7 @@ class MusicHierarchy205(QWidget):
                 # Never write a shared album.nfo into that root.
                 from music_album_scraper import artist_directory_matches
                 from configuration_store import effective
-                music=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{}).get('Music',{})
+                music=effective((DATA_ROOT / 'Media-Buddy.json')).get('Audio',{}).get('Music',{})
                 artist_opts={'artist_folder_pattern':music.get('ArtistFolderPattern','{albumartist}')}
                 is_loose=(self.root is not None and target!=self.root and
                           target.is_relative_to(self.root) and
@@ -1058,8 +1059,8 @@ class MusicHierarchy205(QWidget):
             if reply!=QMessageBox.StandardButton.Yes:return
             from music_track_postprocess import _read, _write
             from datetime import datetime
-            logdir=Path(__file__).resolve().parent/'Log'
-            logdir.mkdir(exist_ok=True)
+            logdir=DATA_ROOT / 'Log'
+            logdir.mkdir(parents=True, exist_ok=True)
             logfile=logdir/('album_tags_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'.log')
             successes=0;errors=[]
             # Deliberately use non-destructive tag updating: a destructive clean

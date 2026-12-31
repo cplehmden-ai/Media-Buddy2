@@ -1,4 +1,5 @@
 """Use central encoding settings only for streams requiring repair."""
+from app_paths import DATA_ROOT
 import os
 from pathlib import Path
 from configuration_store import effective
@@ -6,7 +7,7 @@ from encoder_manager import CODECS, resolve_encoder, EncoderError
 from quality_profiles import codec_args
 
 def settings():
-    return effective(Path(__file__).with_name('Media-Buddy.json'))['Recode']
+    return effective((DATA_ROOT / 'Media-Buddy.json'))['Recode']
 
 def video_options(ff, stream):
     cfg=settings(); codec=cfg['VideoCodec']; software=CODECS[codec]['software']; fallback=cfg.get('SoftwareFallback',True)

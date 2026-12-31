@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from photo_formats import is_raw
 import sys, shutil, subprocess, tempfile, time, json
 from pathlib import Path
@@ -24,7 +25,7 @@ from .photo_retouch import retouch
 from .photo_sensor_dust import correct_sensor_dust
 from .photo_negative import METHODS as NEG_METHODS, load_negative, develop
 from .photo_color_negative import load_color31, develop31, METHODS as COLOR_METHODS, load_color, develop_color, reference_mask, exposure_time
-CONFIG=Path(__file__).with_name('PhotoLab.json')
+CONFIG=(DATA_ROOT / 'photo_lab' / 'PhotoLab.json')
 
 def proxy8(a):
     return ((a.astype(np.uint32)+128)//257).astype(np.uint8) if a.dtype==np.uint16 else a

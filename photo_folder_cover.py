@@ -4,7 +4,8 @@ import os, tempfile
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QImage, QPainter, QPainterPath, QPen, QColor, QFont, QFontMetricsF, QFontDatabase, QPainterPathStroker
 from PySide6.QtWidgets import (QDialog,QWidget,QHBoxLayout,QVBoxLayout,QFormLayout,QLabel,QPushButton,QPlainTextEdit,QFontComboBox,QSpinBox,QSlider,QComboBox,QColorDialog,QMessageBox)
-from gui_i18n import _, ROOT
+from gui_i18n import _
+from app_paths import DATA_ROOT
 from configuration_store import get_value, update_values
 
 class Preview(QWidget):
@@ -28,7 +29,7 @@ class Preview(QWidget):
 class FolderCover(QDialog):
     def __init__(self,image,target,parent):
         super().__init__(parent); self.image=image; self.target=Path(target); self.setWindowTitle(_('Create folder artwork')); self.resize(1000,720)
-        self.config=ROOT/'Media-Buddy.json'; cfg=get_value(self.config,'FolderArtwork',{}) or {}; self.travel=(0,0)
+        self.config=DATA_ROOT/'Media-Buddy.json'; cfg=get_value(self.config,'FolderArtwork',{}) or {}; self.travel=(0,0)
         layout=QHBoxLayout(self); self.preview=Preview(self); layout.addWidget(self.preview,1); right=QVBoxLayout(); layout.addLayout(right); form=QFormLayout(); right.addLayout(form)
         self.text=QPlainTextEdit(self.target.parent.name.replace('_','\n')); self.text.setMaximumHeight(100); form.addRow(_('Caption'),self.text)
         self.font=QFontComboBox(); family=cfg.get('font','Comic Sans MS'); self.font.setCurrentFont(QFont(family) if family in QFontDatabase.families() else QFont()); form.addRow(_('Font'),self.font)

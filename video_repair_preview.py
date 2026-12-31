@@ -1,4 +1,5 @@
 """VideoRepair Test 13: conservative video decode and CFR repair preview."""
+from app_paths import DATA_ROOT
 from repair_encoding import video_options, progress
 import argparse, json, os, subprocess, tempfile
 from pathlib import Path
@@ -8,7 +9,7 @@ from fractions import Fraction
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('input',type=Path); p.add_argument('--output',required=True,type=Path); p.add_argument('--ffmpeg'); p.add_argument('--ffprobe'); a=p.parse_args()
-    cfg=Path(__file__).resolve().parent/'Media-Buddy.json'; data=json.loads(cfg.read_text(encoding='utf-8-sig')) if cfg.exists() else {}
+    cfg=DATA_ROOT / 'Media-Buddy.json'; data=json.loads(cfg.read_text(encoding='utf-8-sig')) if cfg.exists() else {}
     def tool(n):
         v=getattr(a,n) or (data.get('Tools') or {}).get(n) or data.get('FFmpeg_Path')
         if not v: return n

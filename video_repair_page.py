@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from collections import Counter
 from PySide6.QtCore import QSettings, QThread, Signal, QTimer
@@ -23,7 +24,7 @@ class RepairWorker(QThread):
         self.args = [str(source),'--output',str(target),'--ffmpeg',ff,'--ffprobe',fp]
     def run(self):
         try:
-            results, report = main(self.args, Path(__file__).resolve().parent/'Log', self.isInterruptionRequested, self.progress.emit, lambda:self.immediate, self.phase.emit, self.phase_progress.emit)
+            results, report = main(self.args, DATA_ROOT / 'Log', self.isInterruptionRequested, self.progress.emit, lambda:self.immediate, self.phase.emit, self.phase_progress.emit)
             self.result.emit((results,str(report),self.isInterruptionRequested(),''))
         except (Exception,SystemExit) as exc:
             self.result.emit(([], '', self.isInterruptionRequested(),str(exc)))

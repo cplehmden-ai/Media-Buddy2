@@ -1,5 +1,6 @@
 """Test 198: music track editor. No track NFO files are created."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from artwork_file_dialog import select_artwork_file
 import io
 import os
@@ -445,7 +446,7 @@ class MusicTrackPostprocess(QWidget):
             # support files move together; collisions are rejected without overwriting.
             try:
                 from configuration_store import effective
-                config=effective(Path(__file__).with_name('Media-Buddy.json'))
+                config=effective((DATA_ROOT / 'Media-Buddy.json'))
                 patterns=config.get('Audio',{}).get('Music',{})
                 if not isinstance(patterns,dict):patterns={}
                 destination=destination_for_tags(self.current,values,patterns)
@@ -486,7 +487,7 @@ class MusicTrackPostprocess(QWidget):
         from configuration_store import effective
         from PySide6.QtCore import QSettings
         import sys
-        music=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{}).get('Music',{})
+        music=effective((DATA_ROOT / 'Media-Buddy.json')).get('Audio',{}).get('Music',{})
         settings=QSettings('BuddyTools','Media-Buddy-V2')
         def enabled(key,default):
             return str(settings.value('music_scraper/'+key,str(default).lower())).lower()=='true'
@@ -501,7 +502,7 @@ class MusicTrackPostprocess(QWidget):
                   artist_artwork=False if in_album else enabled('artist_artwork',False),
                   music_nfo=False if in_album else enabled('music_nfo',False),
                   combined_artist_nfo=False if in_album else enabled('combined_artist_nfo',False),
-                  artist_artwork_root=effective(Path(__file__).with_name('Media-Buddy.json')).get('Audio',{}).get('ArtistArtworkPath',''),
+                  artist_artwork_root=effective((DATA_ROOT / 'Media-Buddy.json')).get('Audio',{}).get('ArtistArtworkPath',''),
                   audio_extensions=music.get('Extensions',['.mp3','.flac','.wav','.m4a','.ogg','.mka']))
         proc=QProcess(self)
         self.scrape_proc=proc

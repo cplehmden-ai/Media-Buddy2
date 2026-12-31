@@ -1,4 +1,5 @@
 """Sequential orchestration of the existing assistant pages."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QCheckBox,QComboBox,QLabel,QPushButton,QMessageBox,QGroupBox,QGridLayout,QHBoxLayout
@@ -11,7 +12,7 @@ from activity_log import event
 
 PAGES=('Serien-Aufarbeitung','Spielfilme-Aufarbeitung','Musikvideo-Aufarbeitung','Video-Aufarbeitung','Audio-Aufarbeitung','Foto-Aufarbeitung')
 KEYS=('Serien','Spielfilme','Musikvideos','Sonstige Videos','Assistenten/Audio-Aufarbeitung','Assistenten/Foto-Aufarbeitung')
-CONFIG=Path(__file__).with_name('Media-Buddy.json')
+CONFIG=(DATA_ROOT / 'Media-Buddy.json')
 
 class GlobalWizard(QWidget):
     kind='Global assistant'

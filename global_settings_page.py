@@ -1,4 +1,5 @@
 """Test 125: non-destructive editor for established video configuration."""
+from app_paths import DATA_ROOT
 import copy
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ from configuration_store import effective, update_values, load_raw
 from configuration_bootstrap import ensure_configuration
 from gui_i18n import _, stage_label
 
-ROOT=Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 CONFIG=ROOT/'Media-Buddy.json'
 
 class CodecPriorityEditor(QWidget):
@@ -129,6 +130,10 @@ class GlobalSettingsPage(QWidget):
         refresh=QPushButton(_('Check tools'))
         refresh.clicked.connect(self._refresh_tools)
         layout.addWidget(refresh)
+        from photo_model_setup import translator, setup_photo_models
+        check_models=QPushButton(translator()("Check PhotoLab AI models"))
+        check_models.clicked.connect(lambda: setup_photo_models(self, interactive=True))
+        layout.addWidget(check_models)
         layout.addStretch()
         self._refresh_tools()
 

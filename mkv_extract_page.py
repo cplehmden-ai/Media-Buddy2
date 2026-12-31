@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import QSettings,QThread,Signal,Qt
@@ -16,7 +17,7 @@ class ExtractWorker(QThread):
         super().__init__(parent); self.root=root; self.types=types; self.merge=merge; self.extract=extract; self.stop_after=False
     def run(self):
         done=skipped=errors=0; cancelled=False
-        log=Path(__file__).resolve().parent/'Log'/f'mkv_extract_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
+        log=DATA_ROOT / 'Log'/f'mkv_extract_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log'
         try:
             log.parent.mkdir(exist_ok=True)
             with log.open('x',encoding='utf-8') as out:

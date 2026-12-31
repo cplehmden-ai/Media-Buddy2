@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 import argparse, collections, json, os, re, shutil, subprocess, threading, time, tempfile
 from pathlib import Path
 from datetime import datetime
@@ -7,7 +8,7 @@ def run(args):
     return subprocess.run(args,capture_output=True,text=True,encoding='utf-8',errors='replace')
 
 def tools(args):
-    config=Path(__file__).resolve().parent/'Media-Buddy.json'
+    config=DATA_ROOT / 'Media-Buddy.json'
     data=json.loads(config.read_text(encoding='utf-8-sig')) if config.exists() else {}
     result=[]
     for name in ('ffmpeg','ffprobe'):

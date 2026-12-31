@@ -1,5 +1,6 @@
 """Test 137: Verlustfreies Zusammenfügen nach Unterordnern mit mkvmerge."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from log_text import log_message, display_message
 import re
 import subprocess
@@ -25,8 +26,8 @@ def run_append_batch(settings, notify=lambda *a: None, stop_requested=lambda: Fa
     if not groups:
         raise ValueError(log_message('No subfolders with join jobs found'))
     debug = debug_logging_enabled()
-    logdir = Path(__file__).with_name('Log')
-    logdir.mkdir(exist_ok=True)
+    logdir = (DATA_ROOT / 'Log')
+    logdir.mkdir(parents=True, exist_ok=True)
     logfile = logdir / ('append_batch_' + datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.log')
     result = {'processed': 0, 'skipped': 0, 'failed': 0, 'log_file': str(logfile)}
     def report(message, index=0):

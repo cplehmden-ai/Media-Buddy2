@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from photo_formats import is_raw
 from pathlib import Path
 from PySide6.QtWidgets import (QLineEdit, QFileDialog, QLabel, QComboBox, QCheckBox,
@@ -10,7 +11,7 @@ from configuration_store import effective, update_values
 
 from photo_adjustments import CONTROLS, enabled, values as adjustment_values
 
-CONFIG = Path(__file__).with_name('Media-Buddy.json')
+CONFIG = (DATA_ROOT / 'Media-Buddy.json')
 
 class ScanThread(QThread):
     result = Signal(object)

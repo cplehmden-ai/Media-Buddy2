@@ -1,5 +1,6 @@
 """Test 154a: correct artwork-to-preview mapping."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import nfo_header
 from gui_i18n import _
 from log_text import display_message
@@ -287,7 +288,7 @@ class MoviePostprocess(QWidget):
         try:
             from configuration_store import effective
             from movie_scraper import movieset_base,movieset_location
-            cfg=effective(Path(__file__).resolve().parent/'movie_scraper_config.json')
+            cfg=effective(DATA_ROOT / 'movie_scraper_config.json')
             base=movieset_base(cfg)
             if base is None:return None
             loc=movieset_location(base,name,str(cfg.get('ReplaceChar','#')))
@@ -299,7 +300,7 @@ class MoviePostprocess(QWidget):
         from configuration_store import effective
         from movie_scraper import ARTWORK_SPECS, MOVIESET_SPECS, artwork_target
         from artwork_naming import names_for
-        cfg=effective(Path(__file__).resolve().parent/'movie_scraper_config.json')
+        cfg=effective(DATA_ROOT / 'movie_scraper_config.json')
         names=cfg.get('Filenaming',{}).get('Movie',{})
         if self.current:
             video=self.current[0]
@@ -426,7 +427,7 @@ class MoviePostprocess(QWidget):
                 from PySide6.QtGui import QPixmap
                 from configuration_store import effective
                 from movie_scraper import MOVIESET_SPECS
-                cfg=effective(Path(__file__).resolve().parent/'movie_scraper_config.json')
+                cfg=effective(DATA_ROOT / 'movie_scraper_config.json')
                 names=cfg.get('Filenaming',{}).get('Movie',{})
                 spec=MOVIESET_SPECS.get('poster')
                 configured=str(names.get(spec[0],spec[1])) if spec else 'poster.jpg'

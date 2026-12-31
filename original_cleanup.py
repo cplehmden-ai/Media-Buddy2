@@ -3,12 +3,13 @@
 A single last-run list is deliberately replaced on every new wizard run.
 No processing code ever removes an original file.
 """
+from app_paths import DATA_ROOT
 import json
 import os
 from pathlib import Path
 from datetime import datetime
 
-LIST_PATH = Path(__file__).resolve().parent / 'last_processed_originals.json'
+LIST_PATH = DATA_ROOT / 'last_processed_originals.json'
 
 
 def _write(data):

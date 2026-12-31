@@ -4,6 +4,7 @@ No source deletion, no batch/wizard logic. Intel QSV and software fallback suppo
 """
 from __future__ import annotations
 
+from app_paths import DATA_ROOT
 import argparse
 import json
 from pathlib import Path
@@ -519,7 +520,7 @@ def _recode_file_impl(source: str | Path, destination: str | Path, *,
         raise RecodeError('Test 76 supports .mkv, .mp4 and .ts output')
     if not destination.parent.is_dir():
         raise RecodeError(f'Output directory does not exist: {destination.parent}')
-    config_path = Path(config_path) if config_path else Path(__file__).with_name('Media-Buddy.json')
+    config_path = Path(config_path) if config_path else (DATA_ROOT / 'Media-Buddy.json')
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
     options = config['Recode']
     force_audio_recode = options.get('ForceAudioRecode', False)

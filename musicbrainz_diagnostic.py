@@ -5,6 +5,7 @@ Usage: python musicbrainz_diagnostic.py
        python musicbrainz_diagnostic.py --artist "ABBA"
 """
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import argparse
 import os
 import random
@@ -122,7 +123,7 @@ def inspect_response(response, artist, song=None, session=None, timeout=None,
             'match_status': status, 'checked_song': song if ambiguous and song else None}
 
 CACHE_VERSION = 1
-DEFAULT_CACHE = Path(__file__).resolve().parent / 'Cache' / 'musicbrainz_artist_mbids.json'
+DEFAULT_CACHE = DATA_ROOT / 'Cache' / 'musicbrainz_artist_mbids.json'
 
 
 def load_cache(path):
@@ -192,7 +193,7 @@ def main(argv=None):
         parser.error('--song requires exactly one --artist')
     if args.attempts<1 or args.interval<1.1 or args.max_wait<1:
         parser.error('--attempts >= 1, --interval >= 1.1, --max-wait >= 1 required')
-    cfg=ConfigManager(Path(__file__).resolve().parent,'musicvideo_scraper_config.json')
+    cfg=ConfigManager(DATA_ROOT,'musicvideo_scraper_config.json')
     settings=cfg.section('MusicVideos')
     ua=settings.get('MusicBrainzUserAgent') or DEFAULT_UA
     print('[TEST] Media-Buddy V2 MusicBrainz diagnostics 63')

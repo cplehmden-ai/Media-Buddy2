@@ -1,4 +1,5 @@
 """Plan/execute one manually approved episode transfer; no Kodi database access."""
+from app_paths import DATA_ROOT
 from dataclasses import dataclass
 import hashlib
 import os
@@ -17,7 +18,7 @@ from log_text import log_message as _, exception_message
 from configuration_store import effective
 from artwork_naming import names_for
 
-ROOT=Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 PROVIDERS=('imdb','tmdb','tvdb')
 CHUNK=4*1024*1024
 ART_EXT={'.jpg','.jpeg','.png','.webp','.tbn'}

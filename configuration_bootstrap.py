@@ -19,6 +19,10 @@ def ensure_configuration(directory, *, files=None):
             if not path.is_file():
                 raise SettingsError(f"Configuration is not a file: {path}")
             read_settings(path)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise SettingsError(f"Cannot create {directory}: {exc}") from exc
     for name in selected:
         path = directory / name
         if path.exists():

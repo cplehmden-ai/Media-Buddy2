@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from datetime import datetime
 from collections import Counter
@@ -25,7 +26,7 @@ class BatchThread(QThread):
             from photo_archive import current, archive
             archive_cfg=current()
             cfg=self.cfg; engine=None; exe=None; initialized=False
-            folder=Path(__file__).parent/'Log'; folder.mkdir(exist_ok=True)
+            folder=DATA_ROOT / 'Log'; folder.mkdir(parents=True, exist_ok=True)
             logpath=str(folder/f'photo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.log')
             debug=debug_logging_enabled()
             with open(logpath,'w',encoding='utf-8') as f:
@@ -39,7 +40,7 @@ class BatchThread(QThread):
                 for e in errors: log('ERROR: '+str(e),info=True)
                 from photo_naming import assign
                 from configuration_store import effective
-                names=assign(cfg['Folder'],photos,effective(Path(__file__).parent/'Media-Buddy.json').get('PhotoNaming',{}),cfg,log,temporary)
+                names=assign(cfg['Folder'],photos,effective(DATA_ROOT / 'Media-Buddy.json').get('PhotoNaming',{}),cfg,log,temporary)
                 counts=Counter(p.source.parent for p in photos); done=Counter(); start=time.monotonic()
                 for i,p in enumerate(photos):
                     if self.stop.is_set() or self.after.is_set(): break

@@ -1,5 +1,6 @@
 """Test 189 GUI for cautious music album scraper."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import json
 import os
 from pathlib import Path
@@ -137,7 +138,7 @@ class MusicScraperPage(QWidget):
     def music_settings(self):
         from configuration_store import effective
         from pathlib import Path
-        config=effective(Path(__file__).with_name('Media-Buddy.json'))
+        config=effective((DATA_ROOT / 'Media-Buddy.json'))
         return config.get('Audio',{}).get('Music',{}),config.get('Audio',{}).get('ArtistArtworkPath','')
 
     def options(self):

@@ -1,5 +1,6 @@
 """Test 112: dauerhaft sichtbarer Arbeitsbereich und einklappbare Einstellungen."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from activity_log import event as activity_event
 import json
 import threading
@@ -60,7 +61,7 @@ class ContrastProgressBar(QProgressBar):
 
 
 ROOT=Path(__file__).resolve().parent
-SETTINGS=ROOT/'wizard_gui_settings.json'
+SETTINGS=DATA_ROOT/'wizard_gui_settings.json'
 
 def read_json(path):
     try:
@@ -69,7 +70,7 @@ def read_json(path):
         return {}
 
 def defaults(kind):
-    global_cfg=read_json(ROOT/'Media-Buddy.json')
+    global_cfg=read_json(DATA_ROOT/'Media-Buddy.json')
     recode=global_cfg.get('Recode',{})
     opt=global_cfg.get('Optimizer',{})
     audio=opt.get('Audio',{}).get('Languages',{}).get('default',1)
@@ -77,7 +78,7 @@ def defaults(kind):
     extra_audio={k:v for k,v in opt.get('Audio',{}).get('Languages',{}).items() if k!='default'}
     extra_subs={k:v for k,v in opt.get('Subtitles',{}).get('Languages',{}).items() if k!='default'}
     extra_languages={k:{'audio':int(extra_audio.get(k,0)), 'normal':int(extra_subs.get(k,{}).get('Normal',0)), 'forced':int(extra_subs.get(k,{}).get('Forced',0))} for k in set(extra_audio)|set(extra_subs)}
-    scraper=read_json(ROOT/('series_scraper_config.json' if kind=='Serien' else 'movie_scraper_config.json' if kind=='Spielfilme' else 'musicvideo_scraper_config.json' if kind=='Musikvideos' else 'video_scraper_config.json'))
+    scraper=read_json(DATA_ROOT/('series_scraper_config.json' if kind=='Serien' else 'movie_scraper_config.json' if kind=='Spielfilme' else 'musicvideo_scraper_config.json' if kind=='Musikvideos' else 'video_scraper_config.json'))
     return dict(source='',target='',download_images=scraper.get('Download_Images',True),
         overwrite_artwork=scraper.get('Overwrite',{}).get('Artwork',False),
         overwrite_nfo=scraper.get('Overwrite',{}).get('NFO',False),

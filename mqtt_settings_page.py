@@ -1,4 +1,5 @@
 """MQTT settings + diagnostics; all network/keyring work off the Qt thread."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 import queue
 import threading
@@ -15,7 +16,7 @@ from mqtt_configuration import (DEFAULT_CONFIG, MQTTConfigError,
 from mqtt_discovery import base_topic
 from mqtt_service import test_connection
 
-CONFIG = Path(__file__).resolve().parent / 'Media-Buddy.json'
+CONFIG = DATA_ROOT / 'Media-Buddy.json'
 
 
 def status_text(code):

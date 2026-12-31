@@ -1,4 +1,5 @@
 """One resource lease per library-transfer job (no Qt or adapter-specific logic)."""
+from app_paths import DATA_ROOT
 from pathlib import Path
 import time
 import uuid
@@ -9,7 +10,7 @@ from resource_configuration import FILE_NAME, read_resources, source_key, parse_
 from resource_marker import check_markers
 
 CLIENT_WAIT = 180
-ROOT = Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 
 
 class StopFlag:

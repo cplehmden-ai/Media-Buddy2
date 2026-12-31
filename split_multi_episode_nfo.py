@@ -18,6 +18,7 @@ is enabled in Media-Buddy.json; otherwise removed after successful output.
 """
 
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from linked_media_walk import linked_files
 
 import argparse
@@ -315,7 +316,7 @@ def main() -> int:
         return 2
 
     try:
-        global_settings = _read_json(Path(__file__).resolve().parent / "Media-Buddy.json")
+        global_settings = _read_json(DATA_ROOT / "Media-Buddy.json")
         multi = global_settings.get("TVShow", {}).get("MultiEpisode", {})
         if not isinstance(multi, dict) or any(type(multi.get(k)) is not bool for k in ("Old", "New")):
             raise ConfigError("TVShow.MultiEpisode.Old/New must be boolean")

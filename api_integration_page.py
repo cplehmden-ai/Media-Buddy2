@@ -1,4 +1,5 @@
 """HTTP configuration and explicit integration diagnostics."""
+from app_paths import DATA_ROOT
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from gui_i18n import _
 from media_buddy_api import DEFAULT_CONFIG, parse_config
 
 
-CONFIG = Path(__file__).resolve().parent / "Media-Buddy.json"
+CONFIG = DATA_ROOT / "Media-Buddy.json"
 
 
 class APIIntegrationPage(QWidget):

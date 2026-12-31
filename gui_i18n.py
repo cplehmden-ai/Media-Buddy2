@@ -1,11 +1,12 @@
 """GUI-only localization. CLI/logging and scraper metadata languages stay independent."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import gettext
 import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-CONFIG = ROOT / "gui_language_settings.json"
+CONFIG = DATA_ROOT / "gui_language_settings.json"
 LANGUAGES = {"gui": "de", "metadata": "de", "audio": "de", "subtitles": "de"}
 
 
@@ -22,7 +23,7 @@ def load_languages():
 
 def save_languages(settings):
     from configuration_bootstrap import ensure_configuration
-    ensure_configuration(ROOT, files=["gui_language_settings.json"])
+    ensure_configuration(DATA_ROOT, files=["gui_language_settings.json"])
     from configuration_store import update_values
     changed = {k: v for k, v in settings.items()
                if k in LANGUAGES and isinstance(v, str) and v and v != LANGUAGES[k]}
@@ -35,6 +36,8 @@ def save_languages(settings):
 load_languages()
 _catalog = gettext.translation("media_buddy", localedir=str(ROOT / "locale"),
                                languages=[LANGUAGES["gui"]], fallback=True)
+_catalog.add_fallback(gettext.translation("app_paths", localedir=str(ROOT / "locale"),
+                                           languages=[LANGUAGES["gui"]], fallback=True))
 
 def _(message):
     return _catalog.gettext(message)
@@ -144,6 +147,9 @@ _STAGES = {
     'Konfigurierter Pfad nicht gefunden; Fallback verwendet': _('Configured path not found; fallback used'),
     'Projektordner Tools/': _('Project folder Tools/'),
     'Projektordner Tools/ (Fallback)': _('Project folder Tools/ (fallback)'),
+    'Benutzerordner Tools/': _('User folder Tools/'),
+    'Benutzerordner Tools/ (Fallback)': _('User folder Tools/ (fallback)'),
+    'Jellyfin-FFmpeg (Fallback)': _('Jellyfin-FFmpeg (fallback)'),
     'System-PATH': _('System PATH'),
     'System-PATH (Fallback)': _('System PATH (fallback)'),
 }

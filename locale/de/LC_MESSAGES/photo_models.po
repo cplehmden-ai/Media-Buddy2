@@ -1,0 +1,53 @@
+msgid ""
+msgstr "Project-Id-Version: Media-Buddy PhotoLab models\nContent-Type: text/plain; charset=UTF-8\nLanguage: de\n"
+
+msgid "PhotoLab model setup"
+msgstr "PhotoLab – KI-Modelle einrichten"
+
+msgid "Preparing PhotoLab models. Existing verified files will be reused."
+msgstr "PhotoLab-KI-Modelle werden vorbereitet. Vorhandene geprüfte Dateien werden weiterverwendet."
+
+msgid "Image orientation"
+msgstr "Automatische Bildausrichtung"
+
+msgid "Film dust removal"
+msgstr "Staubentfernung bei Filmnegativen"
+
+msgid "Waiting"
+msgstr "Wartet"
+
+msgid "Retry"
+msgstr "Erneut versuchen"
+
+msgid "Skip for now"
+msgstr "Jetzt überspringen"
+
+msgid "Continue"
+msgstr "Fortfahren"
+
+msgid "Stopping model setup…"
+msgstr "Einrichtung wird beendet…"
+
+msgid "Importing existing model: %p%"
+msgstr "Vorhandenes Modell übernehmen: %p%"
+
+msgid "Downloading: %p%"
+msgstr "Download: %p%"
+
+msgid "Verifying SHA-256"
+msgstr "SHA-256 wird geprüft"
+
+msgid "Ready"
+msgstr "Bereit"
+
+msgid "Failed"
+msgstr "Fehlgeschlagen"
+
+msgid "Some models could not be installed. Retry or continue without the missing models."
+msgstr "Einige Modelle konnten nicht installiert werden. Erneut versuchen oder ohne die fehlenden Modelle fortfahren."
+
+msgid "Check PhotoLab AI models"
+msgstr "PhotoLab-KI-Modelle überprüfen"
+
+msgid "All models are installed and verified."
+msgstr "Alle KI-Modelle sind installiert und geprüft."

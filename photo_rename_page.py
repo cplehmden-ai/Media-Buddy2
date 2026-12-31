@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from datetime import datetime
 from PySide6.QtCore import QSettings,QThread,Signal
@@ -10,7 +11,7 @@ from configuration_store import effective
 from photo_archive import current
 from photo_rename import batch
 from activity_log import event
-ROOT=Path(__file__).resolve().parent
+ROOT = DATA_ROOT
 class Worker(QThread):
     progress=Signal(int,int,str); result=Signal(object)
     def __init__(self,root,recursive,parent):

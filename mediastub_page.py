@@ -1,3 +1,4 @@
+from app_paths import DATA_ROOT
 from pathlib import Path
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QLineEdit, QFileDialog, QGroupBox, QFormLayout, QComboBox, QPlainTextEdit, QMessageBox
@@ -6,7 +7,7 @@ from gui_i18n import _
 from activity_log import event
 from mediastub import create_stub, stub_extensions
 
-CONFIG = Path(__file__).resolve().parent / 'Media-Buddy.json'
+CONFIG = DATA_ROOT / 'Media-Buddy.json'
 
 
 class MediaStubPage(SingleFolderEntryPage):

@@ -1,5 +1,6 @@
 """Shared MyMemory translation for Media-Buddy V2; no deep_translator dependency."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 from dataclasses import dataclass
 import html
 import re
@@ -11,7 +12,7 @@ def automatic_translation_enabled():
     """Read the global setting on demand; default to the legacy enabled behavior."""
     try:
         from configuration_store import get_value
-        config = Path(__file__).resolve().parent / "Media-Buddy.json"
+        config = DATA_ROOT / "Media-Buddy.json"
         return get_value(config, ("Metadata", "AutomaticTranslation"), True) is not False
     except (OSError, ValueError, TypeError):
         return True
@@ -22,7 +23,7 @@ URL = "https://api.mymemory.translated.net/get"
 def _contact_email():
     try:
         from configuration_store import get_value
-        value = get_value(Path(__file__).resolve().parent / 'Media-Buddy.json',
+        value = get_value(DATA_ROOT / 'Media-Buddy.json',
                           ('Metadata', 'MyMemoryEmail'), '')
         value = str(value or '').strip()
         # Reject malformed input rather than sending it to the service.

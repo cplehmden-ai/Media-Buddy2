@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Media-Buddy V2 movie scraper: ChaptersDB movie chapters + resilient trailer download via yt-dlp Python API."""
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import nfo_header
 from linked_media_walk import linked_files
 import re
@@ -846,7 +847,7 @@ def download_movie_trailer(client, movie_id, video, cfg):
 def main(args, *, videos_override=None, wizard_overrides=None, completed_paths=None):
     try:
         root = parse_args(args)
-        cfg = ConfigManager(Path(__file__).resolve().parent, 'movie_scraper_config.json')
+        cfg = ConfigManager(DATA_ROOT, 'movie_scraper_config.json')
         if wizard_overrides:
             from config_manager import _merge
             cfg.effective = _merge(cfg.effective, wizard_overrides)

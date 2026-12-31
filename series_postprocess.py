@@ -4,6 +4,7 @@ Only the series level is implemented here. Episode editing and online artwork
 selection are deliberately reserved for later tests.
 """
 from __future__ import annotations
+from app_paths import DATA_ROOT
 import nfo_header
 from artwork_file_dialog import select_artwork_file
 from gui_i18n import _
@@ -36,7 +37,7 @@ def media_patterns():
     """Use the same two lists as Einstellungen > Video, including stubs."""
     try:
         from configuration_store import effective
-        data = effective(Path(__file__).resolve().parent / 'Media-Buddy.json')
+        data = effective(DATA_ROOT / 'Media-Buddy.json')
     except (OSError, ValueError, ImportError):
         data = {}
     defaults = data.get('FileExtensions') or ['*.mkv', '*.mk3d', '*.mp4', '*.avi', '*.stub', '*.disc']
@@ -643,7 +644,7 @@ class EpisodeEditor(QWidget):
             rename_warning = None
             try:
                 renamed, count = rename_episode_files(self.current_file, self.current_tree,
-                                                        Path(__file__).resolve().parent)
+                                                        DATA_ROOT)
                 if renamed != self.current_file:
                     index = self.episode_files.index(self.current_file)
                     self.episode_files[index] = renamed

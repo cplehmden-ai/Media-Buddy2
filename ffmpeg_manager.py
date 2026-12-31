@@ -4,6 +4,7 @@ No download, installation, shell invocation, or GUI dependency.
 """
 from __future__ import annotations
 
+from app_paths import DATA_ROOT
 from dataclasses import dataclass
 import json
 import os
@@ -68,18 +69,12 @@ def discover(configured_path: str | os.PathLike[str] | None = None,
     if configured_path and str(configured_path).strip():
         a, b = _candidate_pair(configured_path)
         candidates.append(('configured', a, b))
-    # Central tool resolution: configured -> project Tools/ -> PATH.
-    # Validate ffmpeg and ffprobe as a matching pair, never mix installations.
-    from tool_manager import find_tool
-    for source_label, configured in [('Tool-Konfiguration', None)]:
-        resolved, source = find_tool('ffmpeg', configured)
-        if resolved:
-            a, b = _candidate_pair(resolved)
-            candidates.append((source, a, b))
-    path_ffmpeg = shutil.which('ffmpeg')
-    if path_ffmpeg:
-        a, b = _candidate_pair(path_ffmpeg)
-        candidates.append(('PATH', a, b))
+    # Try all central discovery candidates. A broken or incomplete pair
+    # must not hide an otherwise usable native Jellyfin or portable pair.
+    from tool_manager import tool_candidates
+    for resolved, source in tool_candidates('ffmpeg'):
+        a, b = _candidate_pair(resolved)
+        candidates.append((source, a, b))
     errors = []
     seen = set()
     for source, ffmpeg, ffprobe in candidates:
@@ -289,7 +284,7 @@ def run_ffmpeg(tools: FFmpegTools, args: Sequence[str | os.PathLike[str]],
 
 if __name__ == '__main__':
     try:
-        tools = discover_from_config(Path(__file__).with_name('Media-Buddy.json'))
+        tools = discover_from_config((DATA_ROOT / 'Media-Buddy.json'))
         print(f'FFmpeg: {tools.ffmpeg}\n{tools.ffmpeg_version}')
         print(f'FFprobe: {tools.ffprobe}\n{tools.ffprobe_version}')
         print(f'Source: {tools.source}')

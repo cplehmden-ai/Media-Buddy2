@@ -1,4 +1,5 @@
 """Offline creation of user-owned Kodi NFOs and optional video placeholders."""
+from app_paths import DATA_ROOT
 import nfo_header
 from pathlib import Path
 from datetime import date
@@ -21,7 +22,7 @@ def prepare(folder, kind, title, year, premiered, id_type, id_value, ranges=(1,1
         if year and int(year)!=d.year:
             raise ValueError('Year and release date do not match')
         year=str(d.year)
-    cfg=ConfigManager(Path(__file__).parent, 'movie_scraper_config.json' if kind=='movie' else 'series_scraper_config.json')
+    cfg=ConfigManager(DATA_ROOT, 'movie_scraper_config.json' if kind=='movie' else 'series_scraper_config.json')
     replacement=cfg.get('ReplaceChar',' ')
     def clean(s):
         result=clean_filename(s,replacement)
