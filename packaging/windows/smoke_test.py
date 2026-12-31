@@ -1,0 +1,46 @@
+"""Run with the relocated private interpreter, never the CI build interpreter."""
+import importlib
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+install = Path(sys.executable).resolve().parent.parent
+assert sys.version_info[:2] == (3, 12)
+assert sys.flags.isolated and sys.flags.no_user_site
+assert all(Path(p).resolve().is_relative_to(install) for p in sys.path if p), sys.path
+assert (install / "app" / ".mb-installed").is_file()
+from app_paths import APP_ROOT, DATA_ROOT, ensure_data_directories
+assert APP_ROOT == install / "app"
+assert DATA_ROOT == Path(os.environ["MEDIA_BUDDY_DATA_DIR"]).resolve()
+assert not DATA_ROOT.is_relative_to(APP_ROOT)
+ensure_data_directories()
+from configuration_bootstrap import ensure_configuration
+ensure_configuration(DATA_ROOT)
+for name in ("requests", "PySide6", "yt_dlp", "smbclient", "mutagen", "PIL", "numpy",
+             "cv2", "rawpy", "lensfunpy", "pyjpegxl", "onnxruntime", "pillow_heif",
+             "paho.mqtt.client", "keyring"):
+    importlib.import_module(name)
+    print("Imported:", name, flush=True)
+spec = importlib.util.find_spec("mb_core")
+assert spec and isinstance(spec.loader, importlib.machinery.ExtensionFileLoader)
+assert Path(spec.origin).parent == APP_ROOT
+from api_keys import get_api_key
+for provider in ("TVDB","TMDB","FANART_TV","LASTFM","THEAUDIODB"):
+    assert get_api_key(provider, required=True)
+print("All five API providers available (values not printed).", flush=True)
+from photo_model_manager import models
+assert set(models()) == {"orientation", "dust"}
+assert not list(APP_ROOT.rglob("*.onnx"))
+# Check a separately started interpreter can import application modules.
+subprocess.run([sys.executable, "-B", "-c", "import api_keys, photo_model_manager; print('Worker import OK')"], check=True)
+from PySide6.QtWidgets import QApplication
+from Media_Buddy import MainWindow
+app = QApplication([])
+window = MainWindow()
+window.show()
+app.processEvents()
+window.hide()
+print("Application main window created successfully.", flush=True)

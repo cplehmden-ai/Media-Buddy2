@@ -1,0 +1,159 @@
+name: Build Media-Buddy Windows x64 Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+    steps:
+      - name: Checkout (without large LFS models)
+        uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Set up CPython 3.12 x64
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install Nuitka build tools
+        run: python -m pip install "Nuitka==4.4.3" ordered-set zstandard
+
+      - name: Validate native core build with dummy keys
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform win32 --arch x64 --test-keys
+          --output-dir "${{ runner.temp }}/mb-installer-core-test"
+
+      - name: Compile native core with repository secrets
+        env:
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform win32 --arch x64
+          --output-dir "${{ runner.temp }}/mb-installer-core"
+
+      - name: Stage application and isolated Python runtime
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mb-windows-build'
+          python packaging/windows/stage_windows.py --stage "$work/stage" --core-dir "$env:RUNNER_TEMP/mb-installer-core"
+          if ($LASTEXITCODE -ne 0) { throw 'Application staging failed' }
+          "MB_WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $version = (Get-Content "$work/version.txt" -Raw).Trim()
+          "MB_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Add redistributable Microsoft C++ runtime DLLs
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio C++ toolchain not found' }
+          $redist = Join-Path $vs 'VC\Redist\MSVC'
+          $crt = Get-ChildItem "$redist\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw 'Redistributable x64 MSVC CRT not found' }
+          Copy-Item "$($crt.FullName)\*.dll" "$env:MB_WORK\stage\runtime" -Force
+          $openmp = Get-ChildItem "$($crt.Parent.FullName)\Microsoft.VC*.OpenMP" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($openmp) { Copy-Item "$($openmp.FullName)\*.dll" "$env:MB_WORK\stage\runtime" -Force }
+
+      - name: Compile graphical Media-Buddy launcher
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw 'C# compiler missing' }
+          $stage = "$env:MB_WORK\stage"
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll "/win32icon:$stage\app\assets\media_buddy_icon.ico" "/out:$stage\Media-Buddy.exe" packaging/windows/MediaBuddyLauncher.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher compilation failed' }
+
+      - name: Verify graphical launcher starts its own interpreter
+        shell: pwsh
+        run: |
+          $stage = "$env:MB_WORK\stage"
+          $main = "$stage\app\Media_Buddy.py"
+          $backup = "$env:MB_WORK\Media_Buddy.original.py"
+          Move-Item $main $backup
+          $env:MB_LAUNCHER_TEST_MARKER = "$env:MB_WORK\launcher-test.txt"
+          try {
+            @'
+          import os, sys
+          from pathlib import Path
+          Path(os.environ["MB_LAUNCHER_TEST_MARKER"]).write_text(sys.executable, encoding="utf-8")
+          '@ | Set-Content $main -Encoding utf8
+            $p = Start-Process -FilePath "$stage\Media-Buddy.exe" -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw 'Launcher test returned an error' }
+            $actual = (Get-Content $env:MB_LAUNCHER_TEST_MARKER -Raw).Trim()
+            if ($actual -ne "$stage\runtime\python.exe") { throw 'Launcher started an unexpected interpreter' }
+          } finally {
+            Remove-Item $main -ErrorAction SilentlyContinue
+            Move-Item $backup $main
+          }
+
+      - name: Test relocated private runtime and application
+        shell: pwsh
+        run: |
+          $relocated = "$env:MB_WORK\relocation test"
+          Move-Item "$env:MB_WORK\stage" $relocated
+          $env:MEDIA_BUDDY_DATA_DIR = "$env:MB_WORK\smoke-data"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & "$relocated\runtime\python.exe" -B "$env:GITHUB_WORKSPACE\packaging\windows\smoke_test.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Relocated runtime smoke test failed' }
+          Move-Item $relocated "$env:MB_WORK\stage"
+
+      - name: Build EXE setup with Inno Setup
+        shell: pwsh
+        run: |
+          $compiler = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $compiler) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+            $compiler = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $compiler) { throw 'ISCC.exe not found' }
+          $dist = "$env:MB_WORK\dist"
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          & $compiler "/DAppVersion=$env:MB_VERSION" "/DStageDir=$env:MB_WORK\stage" "/DOutputDirPath=$dist" packaging/windows/MediaBuddy.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          $setup = Join-Path $dist "Media-Buddy-$env:MB_VERSION-windows-x64-Setup.exe"
+          if (-not (Test-Path $setup)) { throw 'Installer output missing' }
+          "MB_SETUP=$setup" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ascii
+
+      - name: Test silent installation and packaged runtime
+        shell: pwsh
+        run: |
+          $testDir = "$env:MB_WORK\installed test"
+          $p = Start-Process -FilePath $env:MB_SETUP -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=""',"/DIR=`"$testDir`"") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Silent installation failed ($($p.ExitCode))" }
+          if (-not (Test-Path "$testDir\Media-Buddy.exe")) { throw 'Launcher not installed' }
+          $env:MEDIA_BUDDY_DATA_DIR = "$env:MB_WORK\installed-data"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & "$testDir\runtime\python.exe" -B "$env:GITHUB_WORKSPACE\packaging\windows\smoke_test.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed application smoke test failed' }
+
+      - name: Upload test installer and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: Media-Buddy-${{ env.MB_VERSION }}-windows-x64-Installer
+          path: |
+            ${{ env.MB_SETUP }}
+            ${{ env.MB_SETUP }}.sha256
+            ${{ env.MB_WORK }}/python-dependencies.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
