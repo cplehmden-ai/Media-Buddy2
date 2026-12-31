@@ -21,6 +21,20 @@ jobs:
           lfs: false
           persist-credentials: false
 
+      - name: Verify installer source revision (Build 02 Fix 02 or newer)
+        shell: pwsh
+        run: |
+          Write-Host "Run $env:GITHUB_RUN_NUMBER, attempt $env:GITHUB_RUN_ATTEMPT; commit $env:GITHUB_SHA"
+          git log -1 --format='%h %s'
+          $tool = Get-Content -Raw tool_install.py
+          $stage = Get-Content -Raw packaging/windows/stage_windows.py
+          $launcher = Get-Content -Raw packaging/windows/MediaBuddyLauncher.cs
+          if ($tool -notmatch 'def extract_7z\(' -or $tool -match 'import py7zr' -or
+              $stage -notmatch 'def stage_7zip\(' -or $launcher -notmatch '0x08000000') {
+            throw 'Wrong installer source revision: apply the complete Build 02 update and start a new workflow run on the updated branch.'
+          }
+          Write-Host 'Correct standalone 7-Zip extractor and corrected launcher found.'
+
       - name: Set up CPython 3.12 x64
         uses: actions/setup-python@v6
         with:
@@ -54,6 +68,15 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'mb-windows-build'
           python packaging/windows/stage_windows.py --stage "$work/stage" --core-dir "$env:RUNNER_TEMP/mb-installer-core"
           if ($LASTEXITCODE -ne 0) { throw 'Application staging failed' }
+          $buildInfo = [ordered]@{
+            commit = $env:GITHUB_SHA
+            run_number = $env:GITHUB_RUN_NUMBER
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            run_id = $env:GITHUB_RUN_ID
+            installer_revision = 'Build02-Fix02'
+          } | ConvertTo-Json
+          $buildInfo | Set-Content "$work/stage/app/installer-build.json" -Encoding utf8
+          $buildInfo | Set-Content "$work/installer-build.json" -Encoding utf8
           "MB_WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $version = (Get-Content "$work/version.txt" -Raw).Trim()
           "MB_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -157,6 +180,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
           $setup = Join-Path $dist "Media-Buddy-$env:MB_VERSION-windows-x64-Setup.exe"
           if (-not (Test-Path $setup)) { throw 'Installer output missing' }
+          $uniqueName = "Media-Buddy-$env:MB_VERSION-windows-x64-Setup-run-$env:GITHUB_RUN_NUMBER-attempt-$env:GITHUB_RUN_ATTEMPT.exe"
+          Rename-Item -LiteralPath $setup -NewName $uniqueName
+          $setup = Join-Path $dist $uniqueName
           "MB_SETUP=$setup" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ascii
@@ -168,6 +194,10 @@ jobs:
           $p = Start-Process -FilePath $env:MB_SETUP -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=""',"/DIR=`"$testDir`"") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Silent installation failed ($($p.ExitCode))" }
           if (-not (Test-Path "$testDir\Media-Buddy.exe")) { throw 'Launcher not installed' }
+          $info = Get-Content "$testDir\app\installer-build.json" -Raw | ConvertFrom-Json
+          if ($info.commit -ne $env:GITHUB_SHA -or $info.run_id -ne $env:GITHUB_RUN_ID) {
+            throw 'Installed build identity does not match the current run'
+          }
           $env:MEDIA_BUDDY_DATA_DIR = "$env:MB_WORK\installed-data"
           $env:QT_QPA_PLATFORM = 'offscreen'
           & "$testDir\runtime\python.exe" -B "$env:GITHUB_WORKSPACE\packaging\windows\smoke_test.py"
@@ -176,11 +206,12 @@ jobs:
       - name: Upload test installer and checksum
         uses: actions/upload-artifact@v6
         with:
-          name: Media-Buddy-${{ env.MB_VERSION }}-windows-x64-Installer
+          name: Media-Buddy-${{ env.MB_VERSION }}-windows-x64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
           path: |
             ${{ env.MB_SETUP }}
             ${{ env.MB_SETUP }}.sha256
             ${{ env.MB_WORK }}/python-dependencies.json
+            ${{ env.MB_WORK }}/installer-build.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

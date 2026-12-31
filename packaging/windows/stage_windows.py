@@ -1,6 +1,9 @@
 """Stage an isolated Windows x64 application without user files or AI models."""
 from __future__ import annotations
 import argparse
+import hashlib
+import os
+import tempfile
 import json
 from urllib.request import Request, urlopen
 from pathlib import Path
@@ -115,6 +118,53 @@ def stage_runtime(runtime: Path, base: Path, requirements: Path):
             raise RuntimeError(f"Python runtime incomplete: {name}")
 
 
+def stage_7zip(runtime: Path):
+    """Ship the pinned upstream, standalone 7za.exe, not an installed 7-Zip."""
+    version = "26.07"
+    base = f"https://github.com/ip7z/7zip/releases/download/{version}"
+    url = base + "/7z2607-extra.7z"
+    expected = "085ccc68e773f0ab98de0cd67460f1cc942c43302182e1c03f2b909de7886f4b"
+    candidates = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe"]
+    found = shutil.which("7z.exe")
+    if found:
+        candidates.append(Path(found))
+    bootstrap = next((p for p in candidates if p.is_file()), None)
+    if bootstrap is None:
+        raise RuntimeError("The GitHub runner's 7-Zip bootstrap executable is missing")
+    target = runtime / "7zip"
+    target.mkdir()
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        archive = work / "7zip-extra.7z"
+        req = Request(url, headers={"User-Agent": "Media-Buddy-build"})
+        with urlopen(req, timeout=60) as response:
+            data = response.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != expected:
+            raise RuntimeError("7-Zip Extra SHA-256 mismatch")
+        archive.write_bytes(data)
+        unpack = work / "extra"
+        subprocess.run([str(bootstrap), "x", "-y", "-bd", f"-o{unpack}", str(archive)],
+                       check=True, timeout=120)
+        exe = unpack / "x64" / "7za.exe"
+        license_file = unpack / "License.txt"
+        if not exe.is_file() or not license_file.is_file():
+            raise RuntimeError("7-Zip Extra executable or license missing")
+        shutil.copy2(exe, target / "7za.exe")
+        shutil.copy2(license_file, target / "License.txt")
+        for filename in ("readme.txt", "history.txt"):
+            file = unpack / filename
+            if file.is_file():
+                shutil.copy2(file, target / filename)
+    (target / "upstream.txt").write_text(
+        f"7-Zip Extra {version}, standalone x64 7za.exe, unmodified.\n"
+        "7-Zip is licensed under GNU LGPL; see License.txt for full terms.\n"
+        "Project: https://www.7-zip.org/\n"
+        f"Binary archive: {url}\n"
+        f"Corresponding source: {base}/7z2607-src.7z\n",
+        encoding="utf-8")
+    print(f"Bundled 7-Zip Extra {version}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", required=True, type=Path)
@@ -126,6 +176,7 @@ def main():
     stage.mkdir(parents=True, exist_ok=False)
     version = stage_app(ROOT, stage / "app", args.core_dir.resolve())
     stage_runtime(stage / "runtime", Path(sys.base_prefix), ROOT / "requirements.txt")
+    stage_7zip(stage / "runtime")
     (stage.parent / "version.txt").write_text(version, encoding="ascii")
     print(f"Staged Media-Buddy {version} with isolated CPython {sys.version.split()[0]}")
 

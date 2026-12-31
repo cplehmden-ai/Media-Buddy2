@@ -118,6 +118,63 @@ def safe_name(name):
         raise ValueError("Unsafe Windows file name in archive")
 
 
+def seven_zip(args, timeout=900):
+    # The installer ships a pinned standalone x64 binary. Never use PATH or
+    # depend on an external 7-Zip installation on the user's computer.
+    executable = APP_ROOT.parent / "runtime" / "7zip" / "7za.exe"
+    if not executable.is_file():
+        raise FileNotFoundError("Bundled 7-Zip extractor missing")
+    result = subprocess.run([str(executable), *args], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout, creationflags=FLAGS)
+    if result.returncode:
+        raise RuntimeError(f"7-Zip failed ({result.returncode}): "
+                           + (result.stderr or result.stdout)[-2000:])
+    return result.stdout
+
+
+def validate_7z_listing(listing):
+    """Validate technical listing before extraction of a pinned archive."""
+    total = 0
+    count = 0
+    for block in re.split(r"\r?\n\s*\r?\n", listing.strip()):
+        fields = {}
+        for line in block.splitlines():
+            if " = " not in line:
+                if line.strip():
+                    raise ValueError("Unexpected 7-Zip listing format")
+                continue
+            key, value = line.split(" = ", 1)
+            fields[key] = value
+        if not fields:
+            continue
+        if "Path" not in fields or "Size" not in fields:
+            raise ValueError("Incomplete 7-Zip listing")
+        safe_name(fields["Path"])
+        count += 1
+        for key in ("Symbolic Link", "Hard Link", "Reparse Point"):
+            if fields.get(key, "").strip() not in ("", "-", "0"):
+                raise ValueError("Archive contains links")
+        attributes = fields.get("Attributes", "")
+        if re.search(r"(?:^|\s)l[rwxstST-]{9}(?:$|\s)", attributes) or "L" in attributes.split(" ", 1)[0]:
+            raise ValueError("Archive contains symbolic links")
+        size = int(fields["Size"] or "0")
+        if size < 0:
+            raise ValueError("Invalid archive member size")
+        total += size
+        if total > MAX_EXTRACTED:
+            raise ValueError("Expanded archive too large")
+    if not count:
+        raise ValueError("Empty 7-Zip listing")
+
+
+def extract_7z(archive, directory):
+    listing = seven_zip(["l", "-slt", "-ba", "-sccUTF-8", "--", str(archive)])
+    validate_7z_listing(listing)
+    seven_zip(["x", "-y", "-bd", "-bb0", "-bso0", "-bsp0", "-sccUTF-8",
+               "-o" + str(directory), "--", str(archive)])
+
+
 def extract(package, archive, directory):
     directory.mkdir()
     if package["format"] == "zip":
@@ -131,15 +188,7 @@ def extract(package, archive, directory):
                     raise ValueError("Archive contains symbolic links")
             z.extractall(directory)
     else:
-        import py7zr
-        with py7zr.SevenZipFile(archive,mode="r") as z:
-            for i in z.list():
-                safe_name(i.filename)
-                if getattr(i,"is_symlink",False):
-                    raise ValueError("Archive contains symbolic links")
-            if z.archiveinfo().uncompressed > MAX_EXTRACTED:
-                raise ValueError("Expanded archive too large")
-            z.extractall(path=directory)
+        extract_7z(archive, directory)
     if any(p.is_symlink() for p in directory.rglob("*")):
         raise ValueError("Unexpected symbolic link in extracted archive")
 
@@ -191,7 +240,7 @@ def install(package, progress=lambda *_:None, cancel=None, *, force=False):
     tools = DATA_ROOT / "Tools"
     final = tools / package["id"]
     check_cancel(cancel)
-    with tempfile.TemporaryDirectory(prefix=".install-",dir=tools) as work:
+    with tempfile.TemporaryDirectory(prefix=".install-",dir=tools,ignore_cleanup_errors=True) as work:
         work = Path(work)
         archive = work / ("package."+package["format"])
         download(package,archive,progress,cancel)
