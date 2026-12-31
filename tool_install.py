@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -53,12 +54,16 @@ def probe(name, path):
         return None
     flag = "-version" if name in ("ffmpeg","ffprobe") else "-ver" if name == "exiftool" else "--version"
     try:
-        proc = subprocess.run([str(path),flag], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=10, creationflags=FLAGS)
-        if proc.returncode != 0:
-            return None
-        lines = (proc.stdout or proc.stderr).splitlines()
+        # A regular temporary file avoids a Windows pipe remaining open
+        # through a child process (which can defeat subprocess timeout cleanup).
+        with tempfile.TemporaryFile() as output:
+            proc = subprocess.run([str(path),flag], stdin=subprocess.DEVNULL,
+                stdout=output, stderr=subprocess.STDOUT, timeout=8,
+                creationflags=FLAGS)
+            if proc.returncode != 0:
+                return None
+            output.seek(0)
+            lines = output.read(4096).decode("utf-8", errors="replace").splitlines()
         if not lines:
             return None
         first = lines[0].strip()
@@ -80,6 +85,43 @@ def detected(package):
             # Never accept a mixed FFmpeg/FFprobe installation.
             result = {}
     return result
+
+
+def detected_bounded(package, cancel=None):
+    """Run discovery in a disposable process: even a stalled filesystem
+    lookup cannot hold the GUI worker forever. Never replace an unverified tool.
+    """
+    check_cancel(cancel)
+    with tempfile.TemporaryDirectory(prefix="mb-detect-", ignore_cleanup_errors=True) as work:
+        result = Path(work) / "detected.json"
+        # Use the console interpreter beside pythonw.exe if bundled.
+        python = Path(sys.executable)
+        console = python.with_name("python.exe")
+        if sys.platform == "win32" and console.is_file():
+            python = console
+        child = subprocess.Popen(
+            [str(python), "-B", str(Path(__file__).resolve()),
+             "--detect-package", package["id"], "--result", str(result)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=FLAGS)
+        deadline = time.monotonic() + 30
+        try:
+            while child.poll() is None:
+                check_cancel(cancel)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Tool detection exceeded 30 seconds: " + package["name"])
+                time.sleep(0.1)
+            if child.returncode != 0 or not result.is_file():
+                raise RuntimeError("Tool detection failed: " + package["name"])
+            return {name: Path(path) for name, path in json.loads(
+                    result.read_text(encoding="utf-8")).items()}
+        finally:
+            if child.poll() is None:
+                child.kill()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 def download(package, target, progress, cancel):
@@ -230,7 +272,7 @@ def install(package, progress=lambda *_:None, cancel=None, *, force=False):
     Force is for CI only: bypass external detection without changing config.
     """
     if not force:
-        existing = detected(package)
+        existing = detected_bounded(package, cancel)
         if len(existing)==len(package["executables"]):
             progress("ready",1,1)
             return existing
@@ -284,8 +326,19 @@ def install(package, progress=lambda *_:None, cancel=None, *, force=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-all",action="store_true",required=True)
-    parser.parse_args()
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--verify-all", action="store_true")
+    actions.add_argument("--detect-package")
+    parser.add_argument("--result", type=Path)
+    args = parser.parse_args()
+    if args.detect_package:
+        if args.result is None:
+            parser.error("--result is required for detection")
+        package = next(p for p in packages() if p["id"] == args.detect_package)
+        found = detected(package)
+        args.result.write_text(json.dumps({name: str(path) for name, path in found.items()}),
+                               encoding="utf-8")
+        return
     # This path is invoked ONLY by the workflow with its disposable data root.
     if not os.environ.get("MEDIA_BUDDY_DATA_DIR"):
         raise RuntimeError("Explicit test data directory required")
