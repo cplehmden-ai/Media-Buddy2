@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "id": "orientation",
+      "filename": "orientation_model_v2_0.9882.onnx",
+      "version": "2",
+      "size": 80578424,
+      "sha256": "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba",
+      "url": "https://github.com/cplehmden-ai/Media-Buddy2/releases/download/ai-models-v1/orientation_model_v2_0.9882.onnx"
+    },
+    {
+      "id": "dust",
+      "filename": "UNetDust.onnx",
+      "version": "1",
+      "size": 124131296,
+      "sha256": "76a76df949fd8edbf6166bbd49e5f51984dc332c79ff930a703bed13380983aa",
+      "url": "https://github.com/cplehmden-ai/Media-Buddy2/releases/download/ai-models-v1/UNetDust.onnx"
+    }
+  ]
+}

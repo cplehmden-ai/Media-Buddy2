@@ -1,0 +1,71 @@
+name: Prepare PhotoLab model release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out models (including Git LFS)
+        uses: actions/checkout@v5
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Verify the original ONNX files
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          manifest = json.loads(Path("photo_models.json").read_text(encoding="utf-8"))
+          expected = {
+              "orientation_model_v2_0.9882.onnx": (
+                  80578424, "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba"
+              ),
+              "UNetDust.onnx": (
+                  124131296, "76a76df949fd8edbf6166bbd49e5f51984dc332c79ff930a703bed13380983aa"
+              )
+          }
+          assert {m["filename"]: (m["size"], m["sha256"]) for m in manifest["models"]} == expected
+          for name, (size, digest) in expected.items():
+              path = Path("photo_lab") / name
+              if not path.is_file() or path.stat().st_size != size:
+                  raise SystemExit(f"Wrong size or missing file: {path} (possible Git LFS pointer)")
+              with path.open("rb") as f:
+                  actual = hashlib.file_digest(f, "sha256").hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"SHA-256 mismatch: {path}")
+              print(f"Verified: {name} ({size} bytes)")
+          PY
+
+      - name: Create draft model release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag=ai-models-v1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$tag" \
+            photo_lab/orientation_model_v2_0.9882.onnx \
+            photo_lab/UNetDust.onnx \
+            --target "$GITHUB_SHA" \
+            --title "PhotoLab AI models v1" \
+            --draft --prerelease --latest=false \
+            --notes "Model-only release for Media-Buddy V2. Both files are SHA-256 verified against the tested originals.
+
+          Image orientation: [Deep Image Orientation Detection](https://github.com/duartebarbosadev/deep-image-orientation-detection) by Duarte Barbosa.
+          Film dust detection: [Spotless Film](https://github.com/dmitrizzle/spotless-film), original project by Yahya Rahhawi. ONNX conversion by Media-Buddy.
+
+          Both models are identified as MIT-licensed by the maintainer. Preserve and include the original copyright and license notices and upstream scientific citation information before publishing this draft."
+          echo "Draft $tag has been created. Review licenses and publish it in Releases."
