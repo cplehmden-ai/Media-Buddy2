@@ -60,27 +60,46 @@ def validate_platform(expected_os: str, expected_arch: str) -> str:
     return suffix
 
 
+# Use the same normal import mechanism as api_keys.py. Nuitka can expose
+# a synthetic .py path through __file__, so verify the loader's origin
+# before importing, not the module's __file__ after initialization.
 VERIFY = r"""
+import importlib.machinery
 import importlib.util
 import os
 import pathlib
 import sys
 
 path = pathlib.Path(sys.argv[1]).resolve()
-spec = importlib.util.spec_from_file_location("mb_core", path)
-if spec is None or spec.loader is None:
-    raise SystemExit(1)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-if pathlib.Path(module.__file__).resolve() != path:
-    raise SystemExit(1)
-for name in ("TVDB", "TMDB", "FANART_TV", "LASTFM", "THEAUDIODB"):
-    value = module.get_key(name)
+sys.path.insert(0, str(path.parent))
+if "mb_core" in sys.modules:
+    raise SystemExit(10)
+spec = importlib.util.find_spec("mb_core")
+if (spec is None or
+        not isinstance(spec.loader, importlib.machinery.ExtensionFileLoader) or
+        not spec.origin or pathlib.Path(spec.origin).resolve() != path):
+    raise SystemExit(11)
+import mb_core
+for index, name in enumerate(("TVDB", "TMDB", "FANART_TV", "LASTFM", "THEAUDIODB")):
+    value = mb_core.get_key(name)
     if type(value) is not str or value != os.environ[name + "_API_KEY"]:
-        raise SystemExit(1)
-if module.get_key("UNKNOWN_PROVIDER") != "":
-    raise SystemExit(1)
+        raise SystemExit(20 + index)
+if mb_core.get_key("UNKNOWN_PROVIDER") != "":
+    raise SystemExit(25)
 """
+
+
+def verification_error(code: int) -> str:
+    if code == 10:
+        return "mb_core was unexpectedly loaded before validation."
+    if code == 11:
+        return "Python did not select the newly built native extension."
+    if 20 <= code <= 24:
+        return f"Compiled key validation failed for {PROVIDERS[code - 20]}."
+    if code == 25:
+        return "Unknown-provider fallback validation failed."
+    return f"Native extension import or execution failed (exit {code})."
+
 
 
 def build(args: argparse.Namespace) -> None:
@@ -118,7 +137,7 @@ def build(args: argparse.Namespace) -> None:
             [sys.executable, "-I", "-c", VERIFY, str(binary)],
             cwd=root, env=verify_env, **quiet)
         if result.returncode:
-            raise SystemExit("Compiled mb_core failed the import or key validation.")
+            raise SystemExit(verification_error(result.returncode))
         # Copy only the exact extension after validation, never stubs or C sources.
         target_dir.mkdir(parents=True, exist_ok=False)
         shutil.copy2(binary, target_dir / binary.name)
