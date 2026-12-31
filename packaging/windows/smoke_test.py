@@ -8,9 +8,17 @@ import subprocess
 import sys
 
 install = Path(sys.executable).resolve().parent.parent
+print("Executable:", sys.executable, flush=True)
+print("Python prefix:", sys.prefix, flush=True)
+print("Python flags:", sys.flags, flush=True)
+print("Python search paths:", sys.path, flush=True)
 assert sys.version_info[:2] == (3, 12)
-assert sys.flags.isolated and sys.flags.no_user_site
-assert all(Path(p).resolve().is_relative_to(install) for p in sys.path if p), sys.path
+assert sys.flags.isolated, "The private _pth configuration was not activated"
+assert sys.flags.no_site, "Automatic site processing must be disabled"
+assert sys.path and all(p and Path(p).resolve().is_relative_to(install) for p in sys.path), sys.path
+import site
+assert site.ENABLE_USER_SITE is not True, "User site processing is enabled"
+assert Path(site.getusersitepackages()).resolve() not in {Path(p).resolve() for p in sys.path}
 assert (install / "app" / ".mb-installed").is_file()
 from app_paths import APP_ROOT, DATA_ROOT, ensure_data_directories
 assert APP_ROOT == install / "app"
@@ -35,7 +43,15 @@ from photo_model_manager import models
 assert set(models()) == {"orientation", "dust"}
 assert not list(APP_ROOT.rglob("*.onnx"))
 # Check a separately started interpreter can import application modules.
-subprocess.run([sys.executable, "-B", "-c", "import api_keys, photo_model_manager; print('Worker import OK')"], check=True)
+worker_env = dict(os.environ, PYTHONPATH=str(DATA_ROOT / "foreign-python"), PYTHONHOME=str(DATA_ROOT / "foreign-home"))
+subprocess.run([sys.executable, "-B", "-c",
+                "import sys, site; from pathlib import Path; "
+                "base=Path(sys.executable).resolve().parent.parent; "
+                "assert sys.flags.isolated and sys.flags.no_site; "
+                "assert site.ENABLE_USER_SITE is not True; "
+                "assert all(p and Path(p).resolve().is_relative_to(base) for p in sys.path); "
+                "import api_keys, photo_model_manager; print('Worker import and isolation OK')"],
+               env=worker_env, check=True)
 from PySide6.QtWidgets import QApplication
 from Media_Buddy import MainWindow
 app = QApplication([])

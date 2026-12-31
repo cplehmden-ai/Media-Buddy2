@@ -75,9 +75,13 @@ def stage_runtime(runtime: Path, base: Path, requirements: Path):
             shutil.copy2(path, runtime / path.name)
     for name in ("Lib", "DLLs"):
         shutil.copytree(base / name, runtime / name, ignore=RUNTIME_EXCLUDED)
-    # This file disables registry/PYTHONPATH lookups and user site-packages.
-    # An explicit app path is also necessary for the separately launched workers.
-    (runtime / "python312._pth").write_text(".\nDLLs\nLib\nLib/site-packages\n../app\nimport site\n", encoding="ascii")
+    # Both DLL- and executable-based _pth names explicitly restrict search paths.
+    # Do NOT enable automatic site processing: user site and foreign .pth hooks
+    # must not run even when CPython reports no_user_site=0 for _pth isolation.
+    # Our own site-packages and app modules are already on the explicit path.
+    paths = ".\nDLLs\nLib\nLib/site-packages\n../app\n"
+    for filename in ("python312._pth", "python._pth", "pythonw._pth"):
+        (runtime / filename).write_text(paths, encoding="ascii")
     site = runtime / "Lib" / "site-packages"
     subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
                     "--only-binary=:all:", "--no-compile", "--target", str(site),
