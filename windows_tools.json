@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "platform": "windows-x64",
+  "packages": [
+    {
+      "id": "ffmpeg", "name": "FFmpeg / FFprobe", "version": "9.0.2",
+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.7z",
+      "sha256": "f0e46253c70dfe902bac915dfb4224f0cf1b7c6eeab9da2ccc9a5581f9a71b13",
+      "format": "7z", "executables": {"ffmpeg": "ffmpeg.exe", "ffprobe": "ffprobe.exe"},
+      "homepage": "https://www.gyan.dev/ffmpeg/builds/", "license": "GPL-3.0"
+    },
+    {
+      "id": "mkvtoolnix", "name": "MKVToolNix", "version": "104.0",
+      "url": "https://mkvtoolnix.download/windows/releases/104.0/mkvtoolnix-64-bit-104.0.7z",
+      "sha256": "4d14b615819d2e106893d68114e45f7bbe8092dcb4c7c3599a0c0a52313321a9",
+      "format": "7z", "executables": {"mkvmerge": "mkvmerge.exe", "mkvpropedit": "mkvpropedit.exe", "mkvextract": "mkvextract.exe"},
+      "homepage": "https://mkvtoolnix.download/", "license": "GPL-2.0"
+    },
+    {
+      "id": "mpv", "name": "mpv", "version": "0.41.0",
+      "url": "https://github.com/mpv-player/mpv/releases/download/v0.41.0/mpv-v0.41.0-x86_64-pc-windows-msvc.zip",
+      "sha256": "4e197f729f5071c6772f35fffd96e0f36e3e8a044bd9479b136bb09b7c6a80ff",
+      "format": "zip", "executables": {"mpv": "mpv.exe"},
+      "homepage": "https://mpv.io/", "license": "See upstream distribution"
+    },
+    {
+      "id": "exiftool", "name": "ExifTool", "version": "13.72",
+      "url": "https://download.sourceforge.net/project/exiftool/exiftool-13.72_64.zip",
+      "sha256": "fdc7da1f6e26cac7bffbc3caf25dd75edb6d08c00054ea497036de585f2a9b77",
+      "format": "zip", "executables": {"exiftool": "exiftool(-k).exe"},
+      "homepage": "https://exiftool.org/", "license": "Perl license / Artistic or GPL"
+    },
+    {
+      "id": "dovi_tool", "name": "dovi_tool", "version": "2.3.4",
+      "url": "https://github.com/quietvoid/dovi_tool/releases/download/2.3.4/dovi_tool-2.3.4-x86_64-pc-windows-msvc.zip",
+      "sha256": "0d9733d311dfe49f9dca0c350f7e6d978182673d333c6f07f7365daf9e6c81eb",
+      "format": "zip", "executables": {"dovi_tool": "dovi_tool.exe"},
+      "homepage": "https://github.com/quietvoid/dovi_tool", "license": "MIT"
+    },
+    {
+      "id": "hdr10plus_tool", "name": "hdr10plus_tool", "version": "1.7.2",
+      "url": "https://github.com/quietvoid/hdr10plus_tool/releases/download/1.7.2/hdr10plus_tool-1.7.2-x86_64-pc-windows-msvc.zip",
+      "github_release_digest": "https://api.github.com/repos/quietvoid/hdr10plus_tool/releases/tags/1.7.2",
+      "format": "zip", "executables": {"hdr10plus_tool": "hdr10plus_tool.exe"},
+      "homepage": "https://github.com/quietvoid/hdr10plus_tool", "license": "MIT"
+    }
+  ]
+}

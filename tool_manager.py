@@ -53,6 +53,21 @@ def _automatic_folders(name):
             if folder not in seen:
                 seen.add(folder)
                 yield folder, label
+    if sys.platform == "win32":
+        # Ordinary installations (not only PATH) can be reused.
+        group = {"ffmpeg":"ffmpeg", "ffprobe":"ffmpeg", "mkvmerge":"mkvtoolnix",
+                 "mkvextract":"mkvtoolnix", "mkvpropedit":"mkvtoolnix"}.get(name,name)
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                     str(Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Programs")):
+            if not base:
+                continue
+            for folder in (Path(base) / group, Path(base) / group / "bin"):
+                if folder not in seen:
+                    seen.add(folder)
+                    yield folder, "Windows"
+        folder = DATA_ROOT / "Tools" / group
+        if folder.is_dir():
+            yield folder, "Benutzerordner Tools/"
 
 
 def tool_candidates(name, configured=None):
@@ -104,7 +119,8 @@ def tool_version(name, path):
     try:
         proc = subprocess.run([path, *arguments], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True,
-                              errors='replace', timeout=3, check=False)
+                              errors='replace', timeout=3, check=False,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         output = (proc.stdout or proc.stderr).strip().splitlines()
         return (output[0][:120] if output else 'Version nicht ermittelbar')
     except (OSError, subprocess.TimeoutExpired) as exc:

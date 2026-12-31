@@ -1,0 +1,56 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\nLanguage: de\n"
+
+msgid "All tools are available."
+msgstr "Alle Zusatzprogramme sind verfügbar."
+
+msgid "Available"
+msgstr "Verfügbar"
+
+msgid "Cancel"
+msgstr "Abbrechen"
+
+msgid "Cancelling. Please wait…"
+msgstr "Abbruch läuft. Bitte warten…"
+
+msgid "Checking…"
+msgstr "Wird geprüft…"
+
+msgid "Close"
+msgstr "Schließen"
+
+msgid "Downloading…"
+msgstr "Wird heruntergeladen…"
+
+msgid "Existing working tools will be reused. Select missing programs to download and install into the Media-Buddy user folder."
+msgstr "Vorhandene funktionsfähige Programme werden weiterverwendet. Wählen Sie fehlende Programme zum Download und zur Installation im Media-Buddy-Benutzerordner aus."
+
+msgid "Extracting…"
+msgstr "Wird entpackt…"
+
+msgid "Failed: "
+msgstr "Fehler: "
+
+msgid "Install missing tools"
+msgstr "Fehlende Zusatzprogramme installieren"
+
+msgid "Install selected tools"
+msgstr "Ausgewählte Programme installieren"
+
+msgid "Installed successfully"
+msgstr "Erfolgreich installiert"
+
+msgid "Media-Buddy tools"
+msgstr "Media-Buddy Zusatzprogramme"
+
+msgid "Not available"
+msgstr "Nicht verfügbar"
+
+msgid "Setup finished. Missing tools can be installed later from Settings → Tools."
+msgstr "Einrichtung beendet. Fehlende Programme können später unter Einstellungen → Tools installiert werden."
+
+msgid "Skip for now"
+msgstr "Vorerst überspringen"
+
+msgid "Verifying…"
+msgstr "Wird überprüft…"

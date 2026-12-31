@@ -1,5 +1,6 @@
-// Native Windows GUI-subsystem launcher. The private Python console is hidden,
-// but exists so existing pipe-based scraper subprocesses can still use stdout.
+// Native Windows GUI-subsystem launcher. Start console Python without creating
+// a console, NOT with SW_HIDE: the latter can suppress Qt's first GUI window.
+// Inherited NUL handles keep Python's standard streams usable (no console flash).
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -19,6 +20,15 @@ internal static class Program
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES
+    {
+        public uint nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct PROCESS_INFORMATION
     {
         public IntPtr hProcess, hThread;
@@ -30,6 +40,10 @@ internal static class Program
         IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles,
         uint flags, IntPtr environment, string directory, ref STARTUPINFO startup,
         out PROCESS_INFORMATION info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr CreateFileW(string fileName, uint desiredAccess, uint shareMode,
+        ref SECURITY_ATTRIBUTES security, uint creationDisposition, uint flags, IntPtr template);
 
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(IntPtr handle, uint timeout);
@@ -70,12 +84,28 @@ internal static class Program
             foreach (string arg in args) command.Append(" " + Quote(arg));
             var startup = new STARTUPINFO();
             startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
-            startup.dwFlags = 1; // STARTF_USESHOWWINDOW
-            startup.wShowWindow = 0; // SW_HIDE
-            PROCESS_INFORMATION info;
-            if (!CreateProcessW(python, command, IntPtr.Zero, IntPtr.Zero, false,
-                    0x10, IntPtr.Zero, app, ref startup, out info)) // CREATE_NEW_CONSOLE
+            // Only specify standard handles, never STARTF_USESHOWWINDOW.
+            startup.dwFlags = 0x100; // STARTF_USESTDHANDLES
+            var sa = new SECURITY_ATTRIBUTES();
+            sa.nLength = (uint)Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+            sa.bInheritHandle = true;
+            IntPtr nul = CreateFileW("NUL", 0xC0000000, 3, ref sa, 3, 0x80, IntPtr.Zero);
+            if (nul == new IntPtr(-1))
                 throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            PROCESS_INFORMATION info;
+            try
+            {
+                startup.hStdInput = nul;
+                startup.hStdOutput = nul;
+                startup.hStdError = nul;
+                if (!CreateProcessW(python, command, IntPtr.Zero, IntPtr.Zero, true,
+                        0x08000000, IntPtr.Zero, app, ref startup, out info)) // CREATE_NO_WINDOW
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            finally
+            {
+                CloseHandle(nul);
+            }
             CloseHandle(info.hThread);
             WaitForSingleObject(info.hProcess, 0xFFFFFFFF);
             uint code;

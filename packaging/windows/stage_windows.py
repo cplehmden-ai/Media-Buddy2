@@ -1,6 +1,8 @@
 """Stage an isolated Windows x64 application without user files or AI models."""
 from __future__ import annotations
 import argparse
+import json
+from urllib.request import Request, urlopen
 from pathlib import Path
 import re
 import runpy
@@ -19,7 +21,7 @@ def included(rel: Path) -> bool:
     if any(p.startswith(".") or p.lower() in {"test", "tests", "__pycache__", "tools", "log", "cache"} for p in parts):
         return False
     if len(parts) == 1:
-        if name == "photo_models.json":
+        if name in ("photo_models.json", "windows_tools.json"):
             return True
         if name.startswith(("license", "copying", "notice")) and rel.suffix.lower() in ("", ".txt", ".md"):
             return True
@@ -54,12 +56,33 @@ def stage_app(root: Path, app: Path, core_dir: Path):
         raise RuntimeError("Expected exactly one validated mb_core extension")
     shutil.copy2(ext[0], app / ext[0].name)
     required = ("Media_Buddy.py", "app_paths.py", "photo_model_manager.py", "photo_model_setup.py",
-                "photo_models.json", "version.py", "assets/media_buddy_icon.ico",
+                "photo_models.json", "windows_tools.json", "tool_install.py", "tool_setup.py",
+                "locale/de/LC_MESSAGES/tool_setup.mo", "version.py", "assets/media_buddy_icon.ico",
                 "assets/media_buddy_icon.png", "assets/media_buddy_v2_header.png",
                 "locale/de/LC_MESSAGES/media_buddy.mo")
     for name in required:
         if not (app / name).is_file():
             raise RuntimeError(f"Required application file missing: {name}")
+    # Resolve the official GitHub release digest once on the builder; the
+    # installed app never accepts a mutable remote checksum.
+    manifest = app / "windows_tools.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    for package in data["packages"]:
+        if "sha256" not in package:
+            url = package["github_release_digest"]
+            if not url.startswith("https://api.github.com/repos/"):
+                raise RuntimeError("Unexpected release API URL")
+            request = Request(url, headers={"Accept": "application/vnd.github+json",
+                                           "User-Agent": "Media-Buddy-build"})
+            with urlopen(request, timeout=30) as response:
+                release = json.load(response)
+            matches = [a for a in release["assets"] if a["browser_download_url"] == package["url"]]
+            if len(matches) != 1 or not str(matches[0].get("digest","")).startswith("sha256:"):
+                raise RuntimeError("No SHA-256 digest for " + package["id"])
+            package["sha256"] = matches[0]["digest"].split(":",1)[1]
+        if not re.fullmatch(r"[a-f0-9]{64}", package["sha256"]):
+            raise RuntimeError("Invalid archive checksum: " + package["id"])
+    manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     (app / ".mb-installed").write_text("installed\n", encoding="ascii")
     version = runpy.run_path(str(app / "version.py"))["FILE_VERSION"]
     if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) or any(int(v)>65535 for v in version.split(".")):

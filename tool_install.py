@@ -1,0 +1,252 @@
+"""Install individually selected, checksum-verified Windows tools.
+No PATH edits, no admin rights, no installation of unrelated programs.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.request import Request, urlopen
+import zipfile
+
+from app_paths import APP_ROOT, DATA_ROOT, ensure_data_directories
+from tool_manager import find_tool
+
+MANIFEST = APP_ROOT / "windows_tools.json"
+MAX_ARCHIVE = 600 * 1024 * 1024
+MAX_EXTRACTED = 2 * 1024 * 1024 * 1024
+BLOCK = 1024 * 1024
+FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+class Cancelled(Exception):
+    pass
+
+
+def packages():
+    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    if data["schema"] != 1 or data["platform"] != "windows-x64":
+        raise ValueError("Invalid tool manifest")
+    result = data["packages"]
+    for p in result:
+        if not (re.fullmatch(r"[a-z0-9_]+",p["id"]) and p["url"].startswith("https://")
+                and re.fullmatch(r"[a-f0-9]{64}",p["sha256"])
+                and p["format"] in ("7z","zip")):
+            raise ValueError("Invalid package: " + p["id"])
+    return result
+
+
+def check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+
+def probe(name, path):
+    if not path:
+        return None
+    flag = "-version" if name in ("ffmpeg","ffprobe") else "-ver" if name == "exiftool" else "--version"
+    try:
+        proc = subprocess.run([str(path),flag], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, creationflags=FLAGS)
+        if proc.returncode != 0:
+            return None
+        lines = (proc.stdout or proc.stderr).splitlines()
+        if not lines:
+            return None
+        first = lines[0].strip()
+        if name == "exiftool":
+            return first if re.fullmatch(r"\d+(?:\.\d+)+",first) else None
+        return first if first.lower().startswith(name.lower()+" ") else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def detected(package):
+    result = {}
+    for name in package["executables"]:
+        path,_ = find_tool(name)
+        if probe(name,path):
+            result[name] = Path(path)
+    if package["id"] == "ffmpeg" and len(result) == 2:
+        if result["ffmpeg"].parent.resolve() != result["ffprobe"].parent.resolve():
+            # Never accept a mixed FFmpeg/FFprobe installation.
+            result = {}
+    return result
+
+
+def download(package, target, progress, cancel):
+    # The installed manifest is pinned; no network-selected version or digest.
+    digest = hashlib.sha256()
+    req = Request(package["url"], headers={"User-Agent":"Media-Buddy/2", "Accept-Encoding":"identity"})
+    with urlopen(req, timeout=30) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError("Insecure download redirect")
+        total = int(response.headers.get("Content-Length","0") or "0")
+        if total > MAX_ARCHIVE:
+            raise ValueError("Tool archive too large")
+        count = 0
+        with target.open("xb") as out:
+            while chunk := response.read(BLOCK):
+                check_cancel(cancel)
+                count += len(chunk)
+                if count > MAX_ARCHIVE:
+                    raise ValueError("Tool archive too large")
+                out.write(chunk)
+                digest.update(chunk)
+                progress("download",count,total)
+        if total and total != count:
+            raise ValueError("Incomplete download")
+    check_cancel(cancel)
+    if digest.hexdigest() != package["sha256"]:
+        raise ValueError("SHA-256 mismatch: " + package["id"])
+
+
+def safe_name(name):
+    value = name.replace("\\","/")
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or ":" in value or not path.parts:
+        raise ValueError("Unsafe path in archive")
+    if any(part.endswith((" ",".")) for part in path.parts):
+        raise ValueError("Unsafe Windows file name in archive")
+
+
+def extract(package, archive, directory):
+    directory.mkdir()
+    if package["format"] == "zip":
+        with zipfile.ZipFile(archive) as z:
+            infos = z.infolist()
+            if sum(i.file_size for i in infos) > MAX_EXTRACTED:
+                raise ValueError("Expanded archive too large")
+            for i in infos:
+                safe_name(i.filename)
+                if stat.S_ISLNK(i.external_attr >> 16):
+                    raise ValueError("Archive contains symbolic links")
+            z.extractall(directory)
+    else:
+        import py7zr
+        with py7zr.SevenZipFile(archive,mode="r") as z:
+            for i in z.list():
+                safe_name(i.filename)
+                if getattr(i,"is_symlink",False):
+                    raise ValueError("Archive contains symbolic links")
+            if z.archiveinfo().uncompressed > MAX_EXTRACTED:
+                raise ValueError("Expanded archive too large")
+            z.extractall(path=directory)
+    if any(p.is_symlink() for p in directory.rglob("*")):
+        raise ValueError("Unexpected symbolic link in extracted archive")
+
+
+def prepare(package, extracted, output):
+    output.mkdir()
+    roots = set()
+    for name,filename in package["executables"].items():
+        candidates = [p for p in extracted.rglob("*") if p.is_file() and p.name.lower() == filename.lower()]
+        if len(candidates) != 1:
+            raise ValueError("Missing or ambiguous archive executable: " + filename)
+        source = candidates[0]
+        roots.add(source.parent)
+        shutil.copy2(source,output / (name+".exe"))
+    # Keep accompanying DLLs from the actual executable directories.
+    for root in roots:
+        for path in root.glob("*.dll"):
+            shutil.copy2(path,output / path.name)
+    if package["id"] == "exiftool":
+        root = next(iter(roots))
+        companion = root / "exiftool_files"
+        if not companion.is_dir():
+            raise ValueError("Missing exiftool_files directory")
+        shutil.copytree(companion,output / companion.name)
+    # Preserve the upstream legal and build information (not full documentation).
+    licenses = output / "Licenses"
+    licenses.mkdir()
+    for path in extracted.rglob("*"):
+        if (path.is_file() and path.name.lower().startswith(("license","licence","copying","copyright","notice","readme"))
+                and path.suffix.lower() in ("",".txt",".md") and path.stat().st_size < 1024*1024):
+            dst = licenses / path.relative_to(extracted)
+            dst.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(path,dst)
+    (licenses / "upstream.json").write_text(json.dumps(package,indent=2)+"\n",encoding="utf-8")
+
+
+def install(package, progress=lambda *_:None, cancel=None, *, force=False):
+    """Prepare and validate all tools before promoting this dedicated directory.
+    Force is for CI only: bypass external detection without changing config.
+    """
+    if not force:
+        existing = detected(package)
+        if len(existing)==len(package["executables"]):
+            progress("ready",1,1)
+            return existing
+    else:
+        existing = {}
+    ensure_data_directories()
+    tools = DATA_ROOT / "Tools"
+    final = tools / package["id"]
+    check_cancel(cancel)
+    with tempfile.TemporaryDirectory(prefix=".install-",dir=tools) as work:
+        work = Path(work)
+        archive = work / ("package."+package["format"])
+        download(package,archive,progress,cancel)
+        progress("extract",0,0)
+        extract(package,archive,work/"extracted")
+        check_cancel(cancel)
+        staged = work/"ready"
+        prepare(package,work/"extracted",staged)
+        progress("verify",0,0)
+        for name in package["executables"]:
+            check_cancel(cancel)
+            if not probe(name,staged/(name+".exe")):
+                raise RuntimeError("Tool verification failed: " + name)
+        check_cancel(cancel)
+        # Existing directories are never erased, even if an old tool is broken.
+        backup = None
+        if final.exists():
+            backup = tools / (package["id"]+".backup-"+str(time.time_ns()))
+            final.rename(backup)
+        try:
+            staged.rename(final)
+        except OSError:
+            if backup is not None:
+                backup.rename(final)
+            raise
+        installed = {name:final/(name+".exe") for name in package["executables"]}
+        if not force:
+            from configuration_bootstrap import ensure_configuration
+            from configuration_store import update_values
+            ensure_configuration(DATA_ROOT)
+            # If one half of an existing FFmpeg pair was missing, set both to
+            # the newly validated complete pair. Keep other working choices.
+            if package["id"]=="ffmpeg":
+                existing = {}
+            changes = {("Tools",name):str(path) for name,path in installed.items() if name not in existing}
+            if changes:
+                update_values(DATA_ROOT/"Media-Buddy.json",changes)
+        progress("ready",1,1)
+        return installed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-all",action="store_true",required=True)
+    parser.parse_args()
+    # This path is invoked ONLY by the workflow with its disposable data root.
+    if not os.environ.get("MEDIA_BUDDY_DATA_DIR"):
+        raise RuntimeError("Explicit test data directory required")
+    for package in packages():
+        print(f"Testing {package['name']} {package['version']}",flush=True)
+        for name,path in install(package, force=True).items():
+            version = probe(name,path)
+            if not version:
+                raise RuntimeError("Promoted executable failed: " + name)
+            print(name, version,flush=True)
+
+if __name__=="__main__":
+    main()

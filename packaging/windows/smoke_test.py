@@ -29,7 +29,7 @@ from configuration_bootstrap import ensure_configuration
 ensure_configuration(DATA_ROOT)
 for name in ("requests", "PySide6", "yt_dlp", "smbclient", "mutagen", "PIL", "numpy",
              "cv2", "rawpy", "lensfunpy", "pyjpegxl", "onnxruntime", "pillow_heif",
-             "paho.mqtt.client", "keyring"):
+             "paho.mqtt.client", "keyring", "py7zr"):
     importlib.import_module(name)
     print("Imported:", name, flush=True)
 spec = importlib.util.find_spec("mb_core")
@@ -39,6 +39,9 @@ from api_keys import get_api_key
 for provider in ("TVDB","TMDB","FANART_TV","LASTFM","THEAUDIODB"):
     assert get_api_key(provider, required=True)
 print("All five API providers available (values not printed).", flush=True)
+from tool_install import packages
+assert len(packages()) == 6
+import tool_setup
 from photo_model_manager import models
 assert set(models()) == {"orientation", "dust"}
 assert not list(APP_ROOT.rglob("*.onnx"))

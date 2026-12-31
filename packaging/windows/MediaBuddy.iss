@@ -38,7 +38,12 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
+[CustomMessages]
+english.InstallMissingTools=Offer download and installation of missing external tools (recommended)
+german.InstallMissingTools=Download und Installation fehlender Zusatzprogramme anbieten (empfohlen)
+
 [Tasks]
+Name: "installtools"; Description: "{cm:InstallMissingTools}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
@@ -51,4 +56,5 @@ Name: "{autoprograms}\Media-Buddy"; Filename: "{app}\Media-Buddy.exe"; WorkingDi
 Name: "{autodesktop}\Media-Buddy"; Filename: "{app}\Media-Buddy.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\app\tool_setup.py"" {language}"; WorkingDir: "{app}"; Tasks: installtools; Flags: skipifsilent waituntilterminated
 Filename: "{app}\Media-Buddy.exe"; Description: "{cm:LaunchProgram,Media-Buddy}"; Flags: nowait postinstall skipifsilent

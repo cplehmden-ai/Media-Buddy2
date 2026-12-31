@@ -1,5 +1,6 @@
 """Test 125: non-destructive editor for established video configuration."""
-from app_paths import DATA_ROOT
+from app_paths import DATA_ROOT, INSTALL_MARKER
+import sys
 import copy
 import json
 from pathlib import Path
@@ -130,11 +131,27 @@ class GlobalSettingsPage(QWidget):
         refresh=QPushButton(_('Check tools'))
         refresh.clicked.connect(self._refresh_tools)
         layout.addWidget(refresh)
+        if sys.platform == "win32" and INSTALL_MARKER.is_file():
+            from tool_setup import translator as tools_translator
+            setup=QPushButton(tools_translator()("Install missing tools"))
+            setup.clicked.connect(self._setup_missing_tools)
+            layout.addWidget(setup)
         from photo_model_setup import translator, setup_photo_models
         check_models=QPushButton(translator()("Check PhotoLab AI models"))
         check_models.clicked.connect(lambda: setup_photo_models(self, interactive=True))
         layout.addWidget(check_models)
         layout.addStretch()
+        self._refresh_tools()
+
+    def _setup_missing_tools(self):
+        from tool_setup import setup_tools
+        before=effective(CONFIG).get("Tools", {})
+        setup_tools(self, interactive=True)
+        after=effective(CONFIG).get("Tools", {})
+        for name,line,status in self.tool_rows:
+            if after.get(name) != before.get(name):
+                line.setText(str(after.get(name) or ""))
+                self.initial_values[("Tools",name)]=line.text()
         self._refresh_tools()
 
     def _browse_tool(self, edit):
