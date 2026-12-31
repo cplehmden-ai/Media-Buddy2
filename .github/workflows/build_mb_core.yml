@@ -1,0 +1,92 @@
+name: Build mb_core (Python 3.12)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.optional }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2022
+            platform: win32
+            arch: x64
+            optional: false
+          - target: linux-x64
+            runner: ubuntu-22.04
+            platform: linux
+            arch: x64
+            optional: false
+          - target: linux-arm64
+            runner: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+            optional: false
+          - target: macos-arm64
+            runner: macos-15
+            platform: darwin
+            arch: arm64
+            optional: false
+          - target: windows-arm64
+            runner: windows-11-arm
+            platform: win32
+            arch: arm64
+            optional: true
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+
+      - name: Install build tools
+        run: python -m pip install "Nuitka==4.4.3" ordered-set zstandard
+
+      - name: Show compiler version
+        run: python -m nuitka --version
+
+      - name: Compile and validate with dummy keys
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform ${{ matrix.platform }}
+          --arch ${{ matrix.arch }}
+          --test-keys
+          --output-dir "${{ runner.temp }}/mb-core-test"
+
+      - name: Compile and validate mb_core with repository secrets
+        env:
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform ${{ matrix.platform }}
+          --arch ${{ matrix.arch }}
+          --output-dir "${{ runner.temp }}/mb-core-release"
+
+      - name: Upload compiled extension only
+        uses: actions/upload-artifact@v4
+        with:
+          name: mb_core-cp312-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/mb-core-release/mb_core*.pyd
+            ${{ runner.temp }}/mb-core-release/mb_core*.so
+          if-no-files-found: error
+          retention-days: 7
