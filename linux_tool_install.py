@@ -23,7 +23,8 @@ HELPER = Path("/opt/media-buddy/install-jellyfin-ffmpeg")
 
 def packages():
     doc = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    if doc["schema"] != 1 or doc["platform"] != "linux-x64":
+    arch = {"x86_64": "x64", "aarch64": "arm64"}.get(os.uname().machine)
+    if arch is None or doc["schema"] != 1 or doc["platform"] != f"linux-{arch}":
         raise ValueError("Invalid Linux tool manifest")
     return doc["packages"]
 

@@ -1,4 +1,4 @@
-"""Package Media-Buddy on Ubuntu 24.04 amd64 with private Python site-packages."""
+"""Package Media-Buddy on Ubuntu 24.04 amd64 or arm64 with private Python site-packages."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGING = Path(__file__).resolve().parent
-RELEASES = (
+RELEASES_X64 = (
     ("jellyfin_ffmpeg", "Jellyfin FFmpeg / FFprobe", "jellyfin/jellyfin-ffmpeg",
      "v8.1.3-2", "jellyfin-ffmpeg8_8.1.3-2-noble_amd64.deb", {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}),
     ("dovi_tool", "dovi_tool", "quietvoid/dovi_tool", "2.3.4",
@@ -22,6 +22,19 @@ RELEASES = (
     ("hdr10plus_tool", "hdr10plus_tool", "quietvoid/hdr10plus_tool", "1.7.2",
      "hdr10plus_tool-1.7.2-x86_64-unknown-linux-musl.tar.gz", {"hdr10plus_tool": "hdr10plus_tool"}),
 )
+RELEASES_ARM64 = (
+    ("jellyfin_ffmpeg", "Jellyfin FFmpeg / FFprobe", "jellyfin/jellyfin-ffmpeg",
+     "v8.1.4-1", "jellyfin-ffmpeg8_8.1.4-1-noble_arm64.deb", {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}),
+    ("dovi_tool", "dovi_tool", "quietvoid/dovi_tool", "2.3.4",
+     "dovi_tool-2.3.4-aarch64-unknown-linux-musl.tar.gz", {"dovi_tool": "dovi_tool"}),
+    ("hdr10plus_tool", "hdr10plus_tool", "quietvoid/hdr10plus_tool", "1.7.2",
+     "hdr10plus_tool-1.7.2-aarch64-unknown-linux-musl.tar.gz", {"hdr10plus_tool": "hdr10plus_tool"}),
+)
+TARGETS = {
+    "x64": ("x86_64", "amd64", RELEASES_X64),
+    "arm64": ("aarch64", "arm64", RELEASES_ARM64),
+}
+
 # Dependencies from the native distribution, not manually unpacked .deb files.
 DEPENDS = (
     "python3.12", "ca-certificates", "curl", "pkexec", "mkvtoolnix", "mpv", "libimage-exiftool-perl",
@@ -114,7 +127,7 @@ def resolve_release(package_id, name, repo, tag, asset_name, executables):
             "homepage": f"https://github.com/{repo}"}
 
 
-def stage_runtime(runtime, report):
+def stage_runtime(runtime, report, wheel_dir=None):
     # Relocatable venv configuration using the distribution's /usr/bin/python3.12.
     # No absolute build-runner paths or third-party packages in system Python.
     (runtime / "bin").mkdir(parents=True)
@@ -133,9 +146,14 @@ def stage_runtime(runtime, report):
         raise RuntimeError("Expected opencv-contrib-python in requirements.txt")
     linux_requirements = report.parent / "requirements-linux.txt"
     linux_requirements.write_text(requirements)
-    subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:",
-                    "--no-compile", "--target", str(site), "--report", str(report),
-                    "-r", str(linux_requirements)], check=True)
+    command = [sys.executable, "-m", "pip", "install", "--only-binary=:all:",
+               "--no-compile", "--target", str(site), "--report", str(report)]
+    if wheel_dir is not None:
+        # ARM64 pyjpegxl 0.3.0 is built from its source distribution by CI.
+        # All other dependencies still must be native binary wheels.
+        command.extend(["--find-links", str(wheel_dir)])
+    command.extend(["-r", str(linux_requirements)])
+    subprocess.run(command, check=True)
     (site / "media_buddy_app.pth").write_text("../../../../app\n")
     # pip-generated command line scripts can contain the builder interpreter path.
     # Media-Buddy imports these libraries and does not use these entry points.
@@ -147,21 +165,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--core-dir", required=True, type=Path)
+    parser.add_argument("--arch", choices=TARGETS, default="x64")
+    parser.add_argument("--wheel-dir", type=Path)
     args = parser.parse_args()
+    machine, deb_arch, releases = TARGETS[args.arch]
+    if args.arch == "arm64":
+        if args.wheel_dir is None or not list(args.wheel_dir.glob("pyjpegxl-0.3.0-*aarch64.whl")):
+            raise RuntimeError("The native ARM64 pyjpegxl 0.3.0 wheel must be built first")
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    if sys.version_info[:2] != (3, 12) or sys.platform != "linux" or os.uname().machine != "x86_64":
-        raise RuntimeError("Linux x86_64 CPython 3.12 required")
+    if sys.version_info[:2] != (3, 12) or sys.platform != "linux" or os.uname().machine != machine:
+        raise RuntimeError(f"Linux {machine} CPython 3.12 required")
     app = root / "opt/media-buddy/app"
     version = stage_app(app, args.core_dir.resolve())
-    stage_runtime(app.parent / "runtime", root.parent / "python-dependencies.json")
-    packages = [resolve_release(*r) for r in RELEASES]
-    (app / "linux_tools.json").write_text(json.dumps({"schema": 1, "platform": "linux-x64",
+    stage_runtime(app.parent / "runtime", root.parent / "python-dependencies.json", args.wheel_dir)
+    packages = [resolve_release(*r) for r in releases]
+    (app / "linux_tools.json").write_text(json.dumps({"schema": 1, "platform": f"linux-{args.arch}",
                                                      "packages": packages}, indent=2) + "\n")
     jellyfin = packages[0]
     helper = app.parent / "install-jellyfin-ffmpeg"
     helper.write_text((PACKAGING / helper.name).read_text().replace("@JELLYFIN_URL@", jellyfin["url"])
-                      .replace("@JELLYFIN_SHA256@", jellyfin["sha256"]))
+                      .replace("@JELLYFIN_SHA256@", jellyfin["sha256"])
+                      .replace("@JELLYFIN_ARCH@", deb_arch)
+                      .replace("@JELLYFIN_FILENAME@", jellyfin["url"].rsplit("/", 1)[-1]))
     helper.chmod(0o755)
     launcher = root / "usr/bin/media-buddy"
     launcher.parent.mkdir(parents=True)
@@ -178,7 +204,7 @@ def main():
     control = (
         "Package: media-buddy\n"
         f"Version: {version}\n"
-        "Architecture: amd64\n"
+        f"Architecture: {deb_arch}\n"
         "Maintainer: Buddy Tools\n"
         "Section: video\nPriority: optional\n"
         f"Depends: {', '.join(DEPENDS)}\n"
@@ -188,12 +214,12 @@ def main():
         " Graphical application for video, audio and photo processing.\n"
     )
     (meta / "control").write_text(control)
-    info = {"installer_revision": "Linux-Build01", "commit": os.environ.get("GITHUB_SHA", ""),
+    info = {"installer_revision": "Linux-Build01", "architecture": args.arch, "commit": os.environ.get("GITHUB_SHA", ""),
             "run_number": os.environ.get("GITHUB_RUN_NUMBER", ""), "run_id": os.environ.get("GITHUB_RUN_ID", "")}
     for path in (app / "installer-build.json", root.parent / "installer-build.json"):
         path.write_text(json.dumps(info, indent=2) + "\n")
     (root.parent / "version.txt").write_text(version)
-    print(f"Staged Media-Buddy {version} Linux amd64", flush=True)
+    print(f"Staged Media-Buddy {version} Linux {deb_arch}", flush=True)
 
 
 if __name__ == "__main__":

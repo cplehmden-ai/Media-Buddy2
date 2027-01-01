@@ -5,10 +5,10 @@ set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [ "$(id -u)" = 0 ] || exit 1
 [ "$#" = 0 ] || exit 2
-[ "$(dpkg --print-architecture)" = amd64 ] || exit 2
+[ "$(dpkg --print-architecture)" = @JELLYFIN_ARCH@ ] || exit 2
 . /etc/os-release
 [ "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" = noble ] || {
-    echo 'Only Ubuntu 24.04 / Mint 22.x is supported by this package.' >&2; exit 2;
+    echo 'Only Ubuntu 24.04 and compatible distributions are supported by this package.' >&2; exit 2;
 }
 # Do not replace an already installed working native build.
 if /usr/lib/jellyfin-ffmpeg/ffmpeg -version >/dev/null 2>&1 &&
@@ -19,7 +19,7 @@ umask 077
 work=$(mktemp -d /var/tmp/mb-jellyfin.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-file=jellyfin-ffmpeg8_8.1.3-2-noble_amd64.deb
+file=@JELLYFIN_FILENAME@
 curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 30 --retry 2 -o "$file" '@JELLYFIN_URL@'
 printf '%s  %s\n' '@JELLYFIN_SHA256@' "$file" | sha256sum --check -
 # Package is downloaded into a root-only directory with a fixed hash; no
