@@ -72,7 +72,45 @@ def main():
             if not dest.exists():
                 copy_inheriting_permissions(path, dest)
 '''
-    installer.write_text(source.replace(anchor, addition + anchor), encoding="utf-8")
+    source = source.replace(anchor, addition + anchor)
+    # ARM emulation/Windows scanners may keep a handle to an executable for
+    # a short time after the version test has exited. Keep the existing
+    # normal ACLs and atomic directory promotion; retry only sharing/access
+    # failures, for a bounded time. Rollback uses the same retry mechanism.
+    rename_helper = '''def rename_with_retry(source, destination, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    delay = 0.25
+    attempts = 0
+    while True:
+        try:
+            return source.rename(destination)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            if destination.exists():
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            if attempts == 0:
+                print(f"Waiting for Windows to release {source.name} (WinError {exc.winerror})",
+                      flush=True)
+            attempts += 1
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 2.0)
+
+
+'''
+    anchor_install = "def install(package, progress=lambda *_:None, cancel=None, *, force=False):"
+    assert source.count(anchor_install) == 1
+    source = source.replace(anchor_install, rename_helper + anchor_install)
+    for old, new in (("final.rename(backup)", "rename_with_retry(final, backup)"),
+                     ("staged.rename(final)", "rename_with_retry(staged, final)"),
+                     ("final.rename(staged)", "rename_with_retry(final, staged)"),
+                     ("backup.rename(final)", "rename_with_retry(backup, final)")):
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    installer.write_text(source, encoding="utf-8")
     # Reuse the complete x64 installer including optional desktop shortcut,
     # normal uninstall and selective data cleanup. Only the host and output
     # filename differ. AppId stays the same to allow a normal upgrade.
