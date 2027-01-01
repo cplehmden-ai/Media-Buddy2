@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import sysconfig
 
 from tool_install import packages, detected_bounded
 from app_paths import DATA_ROOT
@@ -25,10 +26,22 @@ kernel = ctypes.windll.kernel32
 kernel.GetCurrentProcess.restype = ctypes.c_void_p
 kernel.IsWow64Process2.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort), ctypes.POINTER(ctypes.c_ushort)]
 assert kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native))
-assert native.value == 0xaa64, hex(native.value)
-assert process.value == 0x8664, hex(process.value)
-assert machine(sys.executable) == 0x8664
-print("Windows ARM64 host with x64 Python emulation confirmed.", flush=True)
+def assert_hybrid_architecture(native_machine, process_machine, executable_machine, python_platform):
+    # IsWow64Process2 documents IMAGE_FILE_MACHINE_UNKNOWN (0) for a
+    # non-WOW64-classified process. On the ARM64 runner the x64 process
+    # may report this value. The host and PE architecture are independent
+    # and remain mandatory; this does not allow a native ARM Python or
+    # an x64 host through the test.
+    assert native_machine == 0xaa64, hex(native_machine)
+    assert process_machine in (0x0, 0x8664), hex(process_machine)
+    assert executable_machine == 0x8664, hex(executable_machine)
+    assert python_platform == "win-amd64", python_platform
+
+
+assert_hybrid_architecture(native.value, process.value, machine(sys.executable),
+                           sysconfig.get_platform())
+print(f"Windows ARM64 host with x64 Python emulation confirmed "
+      f"(IsWow64Process2 process={process.value:#06x}, host={native.value:#06x}).", flush=True)
 
 paths = {}
 for p in packages():
