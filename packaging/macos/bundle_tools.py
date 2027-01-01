@@ -77,15 +77,34 @@ class Bundle:
             return Path(path.replace("@loader_path", str(owner.parent))
                         .replace("@executable_path", str(executable.parent)))
         if name.startswith("@rpath/"):
-            matches = []
+            suffix = name[len("@rpath/"):]
+            cached_swift = False
             for owner, rpath in rpaths:
-                candidate = expand(rpath, owner) / name[len("@rpath/"):]
+                candidate = expand(rpath, owner) / suffix
                 if system(str(candidate)):
-                    return None
+                    # A directory being a system directory does not make
+                    # every hypothetical file inside it a system library.
+                    # E.g. /usr/lib/swift/libbrotlicommon.1.dylib is absent.
+                    if candidate.is_file():
+                        return None
+                    if (candidate.parent == Path("/usr/lib/swift")
+                            and candidate.name.startswith("libswift")
+                            and candidate.suffix == ".dylib"):
+                        cached_swift = True
+                    continue
                 if candidate.is_file():
-                    matches.append(candidate.resolve())
-            if matches:
-                return matches[0]
+                    return candidate.resolve()
+            # Homebrew libraries in the same keg may use an @rpath install
+            # name for a sibling .dylib. The source sibling is a safe exact
+            # fallback if the inherited search paths did not resolve it.
+            sibling = src.parent / suffix
+            if sibling.is_file():
+                return sibling.resolve()
+            # Apple Swift runtime libraries may live only in the dyld shared
+            # cache and not appear as files. Do not treat other missing files
+            # in /usr/lib/swift as system dependencies.
+            if cached_swift:
+                return None
             raise RuntimeError(f"Unresolved rpath {name} in {src}")
         candidate = expand(name, src)
         if system(str(candidate)):
