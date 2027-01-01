@@ -1,0 +1,57 @@
+name: Recover Media-Buddy release (no rebuild)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact FILE_VERSION of the original release'
+        default: '2.0.1.0'
+        required: true
+        type: string
+      source_run_id:
+        description: 'Numeric ID of original release workflow run (from its URL)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-buddy-release
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+      - name: Identify five successful original jobs and their final artifacts
+        run: python3 packaging/release/recover.py
+      - name: Retrieve existing verified installer artifacts
+        uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.MB_SOURCE_RUN_ID }}
+          artifact-ids: ${{ env.RECOVERY_ARTIFACT_IDS }}
+          path: ${{ runner.temp }}/mb-release-artifacts
+          merge-multiple: false
+      - name: Verify original commit, version, SHA-256 and prepare release filenames
+        run: |
+          python3 packaging/release/release.py collect \
+            --artifacts "$RUNNER_TEMP/mb-release-artifacts" \
+            --output "$RUNNER_TEMP/mb-release-assets"
+      - name: Complete original draft by release ID, verify assets and publish
+        run: |
+          python3 packaging/release/release.py publish \
+            --output "$RUNNER_TEMP/mb-release-assets"

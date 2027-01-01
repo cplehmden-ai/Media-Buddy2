@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,22 +66,29 @@ def tag_commit(tag):
     raise RuntimeError(f"Not a commit tag: {tag}")
 
 
+def source_context(key):
+    return os.environ.get("MB_SOURCE_" + key) or os.environ["GITHUB_" + key]
+
+
 def marker():
-    return f"<!-- media-buddy-build:{os.environ['GITHUB_RUN_ID']}:{os.environ['GITHUB_SHA']} -->"
+    return f"<!-- media-buddy-build:{source_context('RUN_ID')}:{source_context('SHA')} -->"
 
 
 def find_release(tag):
-    # The authenticated list includes drafts when the token can see them.
+    # Drafts may have a temporary untagged identity. Match our unique run
+    # marker as well as the final tag, without adopting unrelated drafts.
+    matches = []
     for page in range(1, 101):
         releases = api(f"releases?per_page=100&page={page}")
-        matches = [r for r in releases if r["tag_name"] == tag]
-        if len(matches) > 1:
-            raise RuntimeError(f"Multiple releases for {tag}")
-        if matches:
-            return matches[0]
+        matches.extend(r for r in releases if r["tag_name"] == tag or (
+            r.get("draft") and marker() in (r.get("body") or "")))
         if len(releases) < 100:
-            return None
-    raise RuntimeError("Release list unexpectedly large")
+            break
+    else:
+        raise RuntimeError("Release list unexpectedly large")
+    if len(matches) > 1:
+        raise RuntimeError(f"Multiple matching releases for {tag}; refusing to choose")
+    return matches[0] if matches else None
 
 
 def assert_owned(release):
@@ -98,9 +105,9 @@ def preflight():
         if not existing["draft"]:
             raise RuntimeError(f"Release {tag} is already public")
     target = tag_commit(tag)
-    if target is not None and (target != os.environ["GITHUB_SHA"] or existing is None):
+    if target is not None and (target != source_context("SHA") or existing is None):
         raise RuntimeError(f"Tag {tag} already exists. Refusing to overwrite it.")
-    print(f"Release {tag} verified for commit {os.environ['GITHUB_SHA']}")
+    print(f"Release {tag} verified for commit {source_context('SHA')}")
 
 
 def sha256(path):
@@ -121,9 +128,9 @@ def read_original_checksum(path):
 
 def collect(artifacts, output):
     version = release_version()
-    run_id = os.environ["GITHUB_RUN_ID"]
-    run_number = os.environ["GITHUB_RUN_NUMBER"]
-    commit = os.environ["GITHUB_SHA"]
+    run_id = source_context("RUN_ID")
+    run_number = source_context("RUN_NUMBER")
+    commit = source_context("SHA")
     output.mkdir(parents=True, exist_ok=False)
     directories = [p for p in artifacts.iterdir() if p.is_dir()]
     if len(directories) != 5:
@@ -210,9 +217,45 @@ Source and documentation are available in this repository. For more information 
 """
 
 
-def gh(*args):
-    subprocess.run(["gh", "release", *args, "--repo", os.environ["GITHUB_REPOSITORY"]],
-                   check=True)
+def write_api(path, method, data=None):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    request = Request(f"https://api.github.com/repos/{repo}/{path}",
+                      data=json.dumps(data).encode() if data is not None else None,
+                      method=method, headers={"Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                      "Content-Type": "application/json", "User-Agent": "Media-Buddy-release"})
+    with urlopen(request, timeout=60) as response:
+        raw = response.read()
+        return json.loads(raw) if raw else None
+
+
+def upload_assets(release, files):
+    rid = int(release["id"])
+    remote = api(f"releases/{rid}/assets?per_page=100")
+    if any(r["name"] not in {p.name for p in files} for r in remote):
+        raise RuntimeError("Unexpected assets in draft; refusing to alter it")
+    for p in files:
+        matches = [r for r in remote if r["name"] == p.name]
+        if len(matches) > 1:
+            raise RuntimeError("Duplicate remote asset")
+        if matches:
+            r = matches[0]
+            if (r.get("state") == "uploaded" and r["size"] == p.stat().st_size
+                    and r.get("digest") == "sha256:" + sha256(p)):
+                print(f"Reusing verified asset {p.name}", flush=True)
+                continue
+            write_api(f"releases/assets/{int(r['id'])}", "DELETE")
+        repo = os.environ["GITHUB_REPOSITORY"]
+        url = f"https://uploads.github.com/repos/{repo}/releases/{rid}/assets?" + urlencode({"name": p.name})
+        # Stream large installers from disk; never put the whole DMG into RAM.
+        # No automatic retry of POST: a rerun reconciles assets by ID/digest.
+        result = subprocess.run(["curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "900",
+                        "--header", "Authorization: Bearer " + os.environ["GH_TOKEN"],
+                        "--header", "Content-Type: application/octet-stream",
+                        "--request", "POST", "--upload-file", str(p), "--output", os.devnull, url], check=False)
+        if result.returncode:
+            raise RuntimeError(f"Asset upload failed: {p.name}, curl exit {result.returncode}")
+        print(f"Uploaded {p.name}", flush=True)
 
 
 def check_remote_assets(release, files):
@@ -230,7 +273,7 @@ def check_remote_assets(release, files):
 def publish(output):
     version = release_version()
     tag = "v" + version
-    sha = os.environ["GITHUB_SHA"]
+    sha = source_context("SHA")
     expected = {f"Media-Buddy-{version}-{p}.{ext}" for p, ext in PLATFORMS.items()}
     expected |= {"SHA256SUMS.txt", "build-info.json"}
     files = sorted(output.iterdir())
@@ -253,27 +296,28 @@ def publish(output):
         print(f"Release already published and verified: {existing['html_url']}")
         return
     if existing is None:
-        notes = output.parent / "release-notes.md"
-        notes.write_text(release_notes(version), encoding="utf-8")
-        gh("create", tag, "--target", sha, "--title", f"Media-Buddy V{version}",
-           "--notes-file", str(notes), "--draft")
-        existing = find_release(tag)
-        if existing is None:
-            raise RuntimeError("Draft release was not found after creation")
-        assert_owned(existing)
-        if not existing["draft"] or existing.get("target_commitish") != sha:
-            raise RuntimeError("Unexpected draft release state")
-    # Upload only to the draft created by this exact run. Rerunning the
-    # failed publish job can complete a partial upload without rebuilding.
-    gh("upload", tag, *[str(p) for p in files], "--clobber")
+        # REST create returns the numeric ID even when no public tag exists.
+        existing = write_api("releases", "POST", {
+            "tag_name": tag, "target_commitish": sha, "name": f"Media-Buddy V{version}",
+            "body": release_notes(version), "draft": True, "prerelease": False})
+    assert_owned(existing)
+    if not existing["draft"] or existing.get("target_commitish") != sha:
+        raise RuntimeError("Unexpected draft release state")
+    rid = int(existing["id"])
+    upload_assets(existing, files)
     check_remote_assets(existing, files)
     target = tag_commit(tag)
     if target is not None and target != sha:
         raise RuntimeError("Release tag changed before publishing; aborting")
-    gh("edit", tag, "--draft=false", "--latest")
+    current = api(f"releases/{rid}")
+    assert_owned(current)
+    if not current["draft"] or current.get("target_commitish") != sha:
+        raise RuntimeError("Draft changed before publishing")
+    write_api(f"releases/{rid}", "PATCH", {"tag_name": tag, "target_commitish": sha,
+               "draft": False, "prerelease": False, "make_latest": "true"})
     for _ in range(5):
-        final = find_release(tag)
-        if final and not final["draft"] and tag_commit(tag) == sha:
+        final = api(f"releases/{rid}", missing=True)
+        if final and not final["draft"] and final["tag_name"] == tag and tag_commit(tag) == sha:
             print(f"Published {final['html_url']}", flush=True)
             if os.environ.get("GITHUB_STEP_SUMMARY"):
                 with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
