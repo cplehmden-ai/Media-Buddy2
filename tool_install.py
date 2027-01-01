@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from urllib.request import Request, urlopen
 import zipfile
 
@@ -235,6 +236,15 @@ def extract(package, archive, directory):
         raise ValueError("Unexpected symbolic link in extracted archive")
 
 
+def copy_inheriting_permissions(source, destination):
+    """Create new files with the destination directory's normal ACL.
+    Copy bytes, not source ownership, file modes, or security descriptors.
+    """
+    with Path(source).open("rb") as stream, Path(destination).open("xb") as target:
+        shutil.copyfileobj(stream, target, length=BLOCK)
+    return destination
+
+
 def prepare(package, extracted, output):
     output.mkdir()
     roots = set()
@@ -244,17 +254,18 @@ def prepare(package, extracted, output):
             raise ValueError("Missing or ambiguous archive executable: " + filename)
         source = candidates[0]
         roots.add(source.parent)
-        shutil.copy2(source,output / (name+".exe"))
+        copy_inheriting_permissions(source,output / (name+".exe"))
     # Keep accompanying DLLs from the actual executable directories.
     for root in roots:
         for path in root.glob("*.dll"):
-            shutil.copy2(path,output / path.name)
+            copy_inheriting_permissions(path,output / path.name)
     if package["id"] == "exiftool":
         root = next(iter(roots))
         companion = root / "exiftool_files"
         if not companion.is_dir():
             raise ValueError("Missing exiftool_files directory")
-        shutil.copytree(companion,output / companion.name)
+        shutil.copytree(companion,output / companion.name,
+                        copy_function=copy_inheriting_permissions)
     # Preserve the upstream legal and build information (not full documentation).
     licenses = output / "Licenses"
     licenses.mkdir()
@@ -263,7 +274,7 @@ def prepare(package, extracted, output):
                 and path.suffix.lower() in ("",".txt",".md") and path.stat().st_size < 1024*1024):
             dst = licenses / path.relative_to(extracted)
             dst.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(path,dst)
+            copy_inheriting_permissions(path,dst)
     (licenses / "upstream.json").write_text(json.dumps(package,indent=2)+"\n",encoding="utf-8")
 
 
@@ -289,26 +300,44 @@ def install(package, progress=lambda *_:None, cancel=None, *, force=False):
         progress("extract",0,0)
         extract(package,archive,work/"extracted")
         check_cancel(cancel)
-        staged = work/"ready"
-        prepare(package,work/"extracted",staged)
-        progress("verify",0,0)
-        for name in package["executables"]:
-            check_cancel(cancel)
-            if not probe(name,staged/(name+".exe")):
-                raise RuntimeError("Tool verification failed: " + name)
-        check_cancel(cancel)
-        # Existing directories are never erased, even if an old tool is broken.
+        # tempfile uses mode 0o700, which has a special restricted Windows ACL.
+        # Never move a folder created under it into the permanent Tools tree.
+        # The new staging directory is a direct child of Tools, with normal
+        # inherited permissions, and is subsequently renamed within that parent.
+        staged = tools / (".ready-" + uuid.uuid4().hex)
         backup = None
-        if final.exists():
-            backup = tools / (package["id"]+".backup-"+str(time.time_ns()))
-            final.rename(backup)
+        promoted = False
         try:
-            staged.rename(final)
-        except OSError:
-            if backup is not None:
-                backup.rename(final)
-            raise
-        installed = {name:final/(name+".exe") for name in package["executables"]}
+            prepare(package,work/"extracted",staged)
+            progress("verify",0,0)
+            for name in package["executables"]:
+                check_cancel(cancel)
+                if not probe(name,staged/(name+".exe")):
+                    raise RuntimeError("Tool verification failed: " + name)
+            check_cancel(cancel)
+            # Retain any existing package instead of deleting it.
+            if final.exists():
+                backup = tools / (package["id"]+".backup-"+str(time.time_ns()))
+                final.rename(backup)
+            try:
+                staged.rename(final)
+                promoted = True
+                installed = {name:final/(name+".exe") for name in package["executables"]}
+                # Verify again at the actual permanent paths before updating
+                # configuration, rather than only testing the staging directory.
+                for name,path in installed.items():
+                    if not probe(name,path):
+                        raise RuntimeError("Installed tool verification failed: " + name)
+            except Exception:
+                if promoted:
+                    final.rename(staged)
+                    promoted = False
+                if backup is not None:
+                    backup.rename(final)
+                raise
+        finally:
+            if staged.exists():
+                shutil.rmtree(staged, ignore_errors=True)
         if not force:
             from configuration_bootstrap import ensure_configuration
             from configuration_store import update_values

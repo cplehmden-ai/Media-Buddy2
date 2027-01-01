@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import sys
 from app_paths import DATA_ROOT
 
@@ -125,3 +126,34 @@ def tool_version(name, path):
         return (output[0][:120] if output else 'Version nicht ermittelbar')
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f'Versionsprüfung fehlgeschlagen: {exc}'
+
+
+def query_tool_status(name, configured, timeout=8):
+    """Bound even blocking path checks without touching Qt or its event loop."""
+    if name not in TOOL_NAMES:
+        raise ValueError("Unknown tool")
+    python = Path(sys.executable)
+    console = python.with_name("python.exe")
+    if sys.platform == "win32" and console.is_file():
+        python = console
+    # A temporary output file avoids Windows inherited pipe-handle hangs.
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run([str(python), "-B", str(Path(__file__).resolve()),
+                                 "--tool-status", name, configured],
+                                stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=subprocess.DEVNULL, timeout=timeout,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode:
+            raise RuntimeError("Tool status subprocess failed")
+        output.seek(0)
+        return json.loads(output.read().decode("utf-8"))
+
+
+if __name__ == "__main__":
+    # Private worker entry point; no shell, and no configuration writes.
+    if len(sys.argv) != 4 or sys.argv[1] != "--tool-status" or sys.argv[2] not in TOOL_NAMES:
+        raise SystemExit(2)
+    name, configured = sys.argv[2:4]
+    path, source = find_tool(name, configured)
+    print(json.dumps({"path": path, "source": source, "version": tool_version(name, path)},
+                     ensure_ascii=True), flush=True)

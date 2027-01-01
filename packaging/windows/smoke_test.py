@@ -64,5 +64,22 @@ app = QApplication([])
 window = MainWindow()
 window.show()
 app.processEvents()
+# Exercise the shared settings widget on its first and subsequent visits.
+# Never wait for external executable detection on a GUI smoke test.
+window.select_section("Einstellungen", initial_page="Allgemein")
+for _pass in range(2):
+    for page in ("Assistenten", "Video", "Metadaten", "Dateinamen", "Audio", "Grafiken", "Tools"):
+        window.select_page(page)
+        app.processEvents()
+        editor = window.global_settings_page
+        assert editor is not None and editor.isVisible(), f"Settings page invisible: {page}"
+        assert editor.pages.currentWidget().isVisible(), f"Settings tab invisible: {page}"
+        assert editor.pages.count() == 7
+    window.select_page("Integration")
+    app.processEvents()
+    assert window.integration_page.isVisible()
+    window.select_page("Allgemein")
+    app.processEvents()
+    assert window.language_page.isVisible()
 window.hide()
-print("Application main window created successfully.", flush=True)
+print("Application main window and all settings tabs created successfully.", flush=True)

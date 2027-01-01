@@ -448,7 +448,11 @@ class MainWindow(QMainWindow):
             item = self.wizard_slot.takeAt(0)
             if item.widget():
                 item.widget().hide()
-                item.widget().setParent(None)
+                # Keep the shared settings editor parented to the main
+                # window rather than repeatedly turning it into a top-level
+                # widget on each settings-tab change.
+                if item.widget() is not self.global_settings_page:
+                    item.widget().setParent(None)
         is_integration = self._active_section == "Einstellungen" and page == "Integration"
         is_languages = self._active_section == "Einstellungen" and page == "Allgemein"
         is_global_settings = self._active_section == "Einstellungen" and page in (
@@ -599,12 +603,35 @@ class MainWindow(QMainWindow):
                 self.language_page = LanguageSettingsPage(self)
             self.wizard_slot.addWidget(self.language_page)
         if is_global_settings:
-            if self.global_settings_page is None:
-                self.global_settings_page = GlobalSettingsPage(self)
-            index = {"Assistenten": 0, "Video": 1, "Metadaten": 2,
-                     "Dateinamen": 3, "Audio": 4, "Grafiken": 6, "Tools": 5}[page]
-            self.global_settings_page.pages.setCurrentIndex(index)
-            self.wizard_slot.addWidget(self.global_settings_page)
+            try:
+                if self.global_settings_page is None:
+                    self.global_settings_page = GlobalSettingsPage()
+                index = {"Assistenten": 0, "Video": 1, "Metadaten": 2,
+                         "Dateinamen": 3, "Audio": 4, "Grafiken": 6, "Tools": 5}[page]
+                self.wizard_slot.addWidget(self.global_settings_page)
+                self.global_settings_page.show_settings_tab(index)
+            except Exception as exc:
+                import traceback
+                # The launcher has no console. Log the exception type and
+                # stack locations (not configuration values or credentials).
+                stack = " -> ".join(f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+                                    for frame in traceback.extract_tb(exc.__traceback__))
+                activity_event(f"Settings page failed: {type(exc).__name__}: {stack}", "ERROR")
+                broken=self.global_settings_page
+                self.global_settings_page=None
+                if broken is not None:
+                    self.wizard_slot.removeWidget(broken)
+                    broken.hide()
+                    broken.deleteLater()
+                self.heading.setText(_('Configuration error'))
+                self.description.setText(f"{type(exc).__name__}\n{_('Log file:')} {DATA_ROOT / 'Log' / 'Media-Buddy.log'}")
+                self.heading.show()
+                self.description.show()
+                retry=QPushButton(_('Check again'))
+                retry.clicked.connect(lambda checked=False,p=page: self.select_page(p))
+                self.wizard_slot.addWidget(retry)
+                retry.show()
+                return
         if is_integration:
             if self.integration_page is None:
                 from api_integration_page import APIIntegrationPage

@@ -1,17 +1,22 @@
 """Test 125: non-destructive editor for established video configuration."""
-from app_paths import DATA_ROOT, INSTALL_MARKER
+from app_paths import APP_ROOT, DATA_ROOT, INSTALL_MARKER
 import sys
 import copy
+import gettext
 import json
+import queue
+import threading
 from pathlib import Path
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QStackedWidget,QGroupBox,
     QLabel,QLineEdit,QCheckBox,QComboBox,QPlainTextEdit,QPushButton,QMessageBox,QScrollArea,QSpinBox,
     QTableWidget,QTableWidgetItem,QAbstractItemView,QFileDialog,QListWidget)
 from batch_settings import read_settings,write_settings
-from tool_manager import TOOL_NAMES, find_tool, tool_version
+from tool_manager import TOOL_NAMES, query_tool_status
+from activity_log import event as activity_event
 from configuration_store import effective, update_values, load_raw
 from configuration_bootstrap import ensure_configuration
-from gui_i18n import _, stage_label
+from gui_i18n import _, stage_label, load_languages
 
 ROOT = DATA_ROOT
 CONFIG=ROOT/'Media-Buddy.json'
@@ -44,6 +49,9 @@ class GlobalSettingsPage(QWidget):
         self.extra_initial_values={}
         self.extra_controls=[]
         self.preset_checks={}
+        self._tool_check_started=False
+        self._tool_cancel=None
+        self._tool_results=None
         outer=QVBoxLayout(self)
         self.pages=QStackedWidget()
         outer.addWidget(self.pages)
@@ -128,20 +136,41 @@ class GlobalSettingsPage(QWidget):
             column.addWidget(status)
             form.addRow(name,wrapper)
             self.tool_rows.append((name,line,status))
-        refresh=QPushButton(_('Check tools'))
-        refresh.clicked.connect(self._refresh_tools)
-        layout.addWidget(refresh)
+        self.tool_refresh=QPushButton(_('Check tools'))
+        self.tool_refresh.clicked.connect(self._refresh_tools)
+        layout.addWidget(self.tool_refresh)
         if sys.platform == "win32" and INSTALL_MARKER.is_file():
-            from tool_setup import translator as tools_translator
-            setup=QPushButton(tools_translator()("Install missing tools"))
+            setup=QPushButton(self._setup_label("tool_setup","Install missing tools"))
             setup.clicked.connect(self._setup_missing_tools)
             layout.addWidget(setup)
-        from photo_model_setup import translator, setup_photo_models
-        check_models=QPushButton(translator()("Check PhotoLab AI models"))
-        check_models.clicked.connect(lambda: setup_photo_models(self, interactive=True))
+        check_models=QPushButton(self._setup_label("photo_models","Check PhotoLab AI models"))
+        check_models.clicked.connect(self._setup_photo_models)
         layout.addWidget(check_models)
         layout.addStretch()
-        self._refresh_tools()
+        self._tool_timer=QTimer(self)
+        self._tool_timer.setInterval(100)
+        self._tool_timer.timeout.connect(self._poll_tool_results)
+
+    def show_settings_tab(self,index):
+        self.pages.setCurrentIndex(index)
+        # No tool discovery or subprocess execution when constructing settings,
+        # or when opening any of the six unrelated settings tabs.
+        if index==5 and not self._tool_check_started:
+            self._refresh_tools()
+
+    @staticmethod
+    def _setup_label(domain,message):
+        return gettext.translation(domain, str(APP_ROOT/"locale"),
+                                   languages=[load_languages().get("gui","en")],
+                                   fallback=True).gettext(message)
+
+    def _setup_photo_models(self):
+        try:
+            from photo_model_setup import setup_photo_models
+            setup_photo_models(self, interactive=True)
+        except Exception as exc:
+            activity_event(f"PhotoLab model setup failed: {type(exc).__name__}", "ERROR")
+            QMessageBox.warning(self,_('Configuration error'),str(exc))
 
     def _setup_missing_tools(self):
         from tool_setup import setup_tools
@@ -162,16 +191,65 @@ class GlobalSettingsPage(QWidget):
             self._refresh_tools()
 
     def _refresh_tools(self):
+        if self._tool_cancel is not None:
+            self._tool_cancel.set()
+        cancel=threading.Event()
+        results=queue.Queue()
+        self._tool_cancel=cancel
+        self._tool_results=results
+        self._tool_check_started=True
+        self.tool_refresh.setEnabled(False)
+        snapshot=[(name,line.text().strip()) for name,line,status in self.tool_rows]
         for name,line,status in self.tool_rows:
-            value=line.text().strip()
-            path,source=find_tool(name,value)
+            status.setText(_('Check tools')+'…')
+        # The daemon worker owns only immutable path strings and a queue,
+        # never Qt widgets. Individual child processes have a hard timeout.
+        def work():
+            try:
+                for name,value in snapshot:
+                    if cancel.is_set():
+                        return
+                    try:
+                        result=query_tool_status(name,value)
+                    except Exception as exc:
+                        result={"error":type(exc).__name__}
+                    results.put((name,value,result))
+            finally:
+                results.put(None)
+        threading.Thread(target=work,daemon=True,name="MediaBuddyToolStatus").start()
+        self._tool_timer.start()
+
+    def _poll_tool_results(self):
+        if self._tool_results is None:
+            self._tool_timer.stop()
+            return
+        rows={name:(line,status) for name,line,status in self.tool_rows}
+        while True:
+            try:
+                item=self._tool_results.get_nowait()
+            except queue.Empty:
+                return
+            if item is None:
+                self.tool_refresh.setEnabled(True)
+                self._tool_timer.stop()
+                return
+            name,value,result=item
+            line,status=rows[name]
+            if line.text().strip()!=value:
+                # The user edited this field while it was being checked.
+                status.setText('')
+                continue
+            if "error" in result:
+                status.setText(f"{_('Unavailable')}: {result['error']}")
+                activity_event(f"Tool status check failed: {name}: {result['error']}", "WARN")
+                continue
+            path=result.get("path")
             if path:
-                # Show auto-detected paths directly, but never replace an explicit entry.
-                if not line.text().strip():
+                if not value:
                     line.setText(path)
-                status.setText(f'{stage_label(source)}: {path}\n{tool_version(name,path)}')
+                status.setText(f"{stage_label(result['source'])}: {path}\n{result['version']}")
             else:
-                status.setText(f"{_('Unavailable')}: {stage_label(source)}")
+                status.setText(f"{_('Unavailable')}: {stage_label(result['source'])}")
 
     def _audio(self):
         layout=self._tab('Audio')

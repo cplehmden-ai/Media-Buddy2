@@ -56,5 +56,5 @@ Name: "{autoprograms}\Media-Buddy"; Filename: "{app}\Media-Buddy.exe"; WorkingDi
 Name: "{autodesktop}\Media-Buddy"; Filename: "{app}\Media-Buddy.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\app\tool_setup.py"" {language}"; WorkingDir: "{app}"; Tasks: installtools; Flags: skipifsilent waituntilterminated
+Filename: "{app}\runtime\pythonw.exe"; Parameters: "-B ""{app}\app\tool_setup.py"" {language}"; WorkingDir: "{app}"; Tasks: installtools; Flags: skipifsilent waituntilterminated runasoriginaluser
 Filename: "{app}\Media-Buddy.exe"; Description: "{cm:LaunchProgram,Media-Buddy}"; Flags: nowait postinstall skipifsilent

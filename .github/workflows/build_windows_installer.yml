@@ -21,7 +21,7 @@ jobs:
           lfs: false
           persist-credentials: false
 
-      - name: Verify installer source revision (Build 02 Fix 02 or newer)
+      - name: Verify installer source revision (Build 02 Fix 04 or newer)
         shell: pwsh
         run: |
           Write-Host "Run $env:GITHUB_RUN_NUMBER, attempt $env:GITHUB_RUN_ATTEMPT; commit $env:GITHUB_SHA"
@@ -30,7 +30,8 @@ jobs:
           $stage = Get-Content -Raw packaging/windows/stage_windows.py
           $launcher = Get-Content -Raw packaging/windows/MediaBuddyLauncher.cs
           if ($tool -notmatch 'def extract_7z\(' -or $tool -match 'import py7zr' -or
-              $stage -notmatch 'def stage_7zip\(' -or $launcher -notmatch '0x08000000') {
+              $stage -notmatch 'def stage_7zip\(' -or $launcher -notmatch '0x08000000' -or
+              $tool -notmatch 'def copy_inheriting_permissions\(' -or $tool -notmatch 'def detected_bounded\(') {
             throw 'Wrong installer source revision: apply the complete Build 02 update and start a new workflow run on the updated branch.'
           }
           Write-Host 'Correct standalone 7-Zip extractor and corrected launcher found.'
@@ -73,7 +74,7 @@ jobs:
             run_number = $env:GITHUB_RUN_NUMBER
             run_attempt = $env:GITHUB_RUN_ATTEMPT
             run_id = $env:GITHUB_RUN_ID
-            installer_revision = 'Build02-Fix02'
+            installer_revision = 'Build02-Fix04'
           } | ConvertTo-Json
           $buildInfo | Set-Content "$work/stage/app/installer-build.json" -Encoding utf8
           $buildInfo | Set-Content "$work/installer-build.json" -Encoding utf8
@@ -161,6 +162,47 @@ jobs:
           $env:MEDIA_BUDDY_DATA_DIR = "$env:MB_WORK\tool-test-data"
           & "$env:MB_WORK\stage\runtime\python.exe" -B "$env:MB_WORK\stage\app\tool_install.py" --verify-all
           if ($LASTEXITCODE -ne 0) { throw 'External tool download or executable test failed' }
+
+      - name: Verify installed tools inherit normal Windows access permissions
+        shell: pwsh
+        run: |
+          $root = "$env:MB_WORK\tool-test-data\Tools"
+          function Get-AccessRules([string]$path) {
+            $acl = Get-Acl -LiteralPath $path
+            if ($acl.AreAccessRulesProtected) { throw "Protected ACL on $path" }
+            return @($acl.Access | ForEach-Object {
+              "$($_.IdentityReference)|$($_.FileSystemRights)|$($_.AccessControlType)|$($_.InheritanceFlags)|$($_.PropagationFlags)|$($_.IsInherited)"
+            } | Sort-Object)
+          }
+          function Assert-MatchingAcl([string]$actual, [string]$reference) {
+            $a = @(Get-AccessRules $actual)
+            $b = @(Get-AccessRules $reference)
+            if ($a.Count -eq 0 -or $b.Count -eq 0 -or (Compare-Object $a $b)) {
+              throw "ACL differs from a newly created sibling: $actual"
+            }
+          }
+          $reference = Join-Path $root '.acl-reference'
+          New-Item -ItemType Directory -Path $reference -ErrorAction Stop | Out-Null
+          try {
+            foreach ($package in @('ffmpeg','mkvtoolnix','mpv','exiftool','dovi_tool','hdr10plus_tool')) {
+              $dir = Join-Path $root $package
+              Assert-MatchingAcl $dir $reference
+              $fileRef = Join-Path $dir '.acl-file-reference'
+              New-Item -ItemType File -Path $fileRef -ErrorAction Stop | Out-Null
+              try {
+                $executables = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.exe')
+                if ($executables.Count -eq 0) { throw "No installed binaries in $dir" }
+                foreach ($exe in $executables) {
+                  Assert-MatchingAcl $exe.FullName $fileRef
+                }
+              } finally {
+                Remove-Item -LiteralPath $fileRef -Force
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $reference -Force
+          }
+          Write-Host 'All installed tool directories and executables inherit normal sibling ACLs.'
 
       - name: Build EXE setup with Inno Setup
         shell: pwsh
