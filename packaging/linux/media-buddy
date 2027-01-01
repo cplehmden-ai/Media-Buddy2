@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=/opt/media-buddy
+# Private venv, but use Mint/Ubuntu's supported Python 3.12 standard library.
+unset PYTHONHOME PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+# Keep Qt/OpenCV and worker processes on the same isolated interpreter.
+cd "$root/app"
+"$root/runtime/bin/python" -B "$root/app/tool_setup.py" --linux-first-run || :
+exec "$root/runtime/bin/python" -B "$root/app/Media_Buddy.py" "$@"

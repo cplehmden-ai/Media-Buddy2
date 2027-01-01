@@ -54,3 +54,6 @@ msgstr "Vorerst überspringen"
 
 msgid "Verifying…"
 msgstr "Wird überprüft…"
+
+msgid "Existing working tools will be reused. Jellyfin FFmpeg requires administrator approval; the other tools are installed in your Media-Buddy user folder."
+msgstr "Vorhandene funktionsfähige Programme werden weiterverwendet. Jellyfin FFmpeg benötigt Administratorrechte, die übrigen Programme werden im Media-Buddy-Benutzerordner installiert."

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Media-Buddy V2
+Comment=Media processing and metadata management
+Comment[de]=Medienaufarbeitung und Metadatenverwaltung
+Exec=media-buddy
+Icon=media-buddy
+Terminal=false
+Categories=AudioVideo;Video;Audio;Graphics;
+StartupNotify=true

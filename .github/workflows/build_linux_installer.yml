@@ -1,0 +1,150 @@
+name: Build Media-Buddy Linux x64 Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+    steps:
+      - name: Checkout (without large models)
+        uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3.12 xvfb xauth desktop-file-utils
+          python -m pip install "Nuitka==4.4.3" ordered-set zstandard
+
+      - name: Validate core build with dummy keys
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform linux --arch x64 --test-keys
+          --output-dir "${{ runner.temp }}/mb-linux-core-test"
+
+      - name: Compile core with repository secrets
+        env:
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform linux --arch x64
+          --output-dir "${{ runner.temp }}/mb-linux-core"
+
+      - name: Stage application and isolated Python libraries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          work="$RUNNER_TEMP/mb-linux-build"
+          mkdir -p "$work/dist"
+          python packaging/linux/stage_linux.py --root "$work/package" --core-dir "$RUNNER_TEMP/mb-linux-core"
+          echo "MB_WORK=$work" >> "$GITHUB_ENV"
+          echo "MB_VERSION=$(cat "$work/version.txt")" >> "$GITHUB_ENV"
+
+      - name: Build Debian package
+        run: |
+          set -eu
+          desktop-file-validate "$MB_WORK/package/usr/share/applications/media-buddy.desktop"
+          sh -n "$MB_WORK/package/usr/bin/media-buddy"
+          sh -n "$MB_WORK/package/opt/media-buddy/install-jellyfin-ffmpeg"
+          # Package files are owned by root, not the GitHub runner user.
+          chmod -R a+rX,go-w "$MB_WORK/package"
+          deb="$MB_WORK/dist/Media-Buddy-${MB_VERSION}-linux-x64-run-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}.deb"
+          dpkg-deb --root-owner-group -Zxz --build "$MB_WORK/package" "$deb"
+          dpkg-deb --info "$deb"
+          (cd "$(dirname "$deb")" && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
+          echo "MB_DEB=$deb" >> "$GITHUB_ENV"
+
+      - name: Install package and verify system dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends "$MB_DEB"
+          for tool in ffmpeg ffprobe; do
+            command -v "$tool" || test -x "/usr/lib/jellyfin-ffmpeg/$tool"
+          done
+          for tool in mkvmerge mkvpropedit mkvextract mpv exiftool; do
+            command -v "$tool"
+          done
+          test -f /usr/share/applications/media-buddy.desktop
+          test -f /usr/share/icons/hicolor/512x512/apps/media-buddy.png
+          test -x /usr/bin/media-buddy
+
+      - name: Test installed GUI and isolated runtime as ordinary user
+        env:
+          MEDIA_BUDDY_DATA_DIR: ${{ runner.temp }}/mb-linux-gui-data
+          QT_QPA_PLATFORM: xcb
+          PYTHONNOUSERSITE: '1'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          xvfb-run -a /opt/media-buddy/runtime/bin/python -B packaging/linux/smoke_test.py
+          test ! -w /opt/media-buddy/app
+
+      - name: Test optional native Jellyfin FFmpeg installation
+        run: |
+          sudo /opt/media-buddy/install-jellyfin-ffmpeg
+          /usr/lib/jellyfin-ffmpeg/ffmpeg -version
+          /usr/lib/jellyfin-ffmpeg/ffprobe -version
+          /usr/lib/jellyfin-ffmpeg/ffmpeg -hide_banner -encoders > "$MB_WORK/jellyfin-encoders.txt"
+          grep -q hevc_qsv "$MB_WORK/jellyfin-encoders.txt"
+
+      - name: Verify optional portable tool downloads and reuse
+        env:
+          MEDIA_BUDDY_DATA_DIR: ${{ runner.temp }}/mb-linux-tools-data
+        run: |
+          /opt/media-buddy/runtime/bin/python -B /opt/media-buddy/app/linux_tool_install.py --verify-portable
+          /opt/media-buddy/runtime/bin/python -B - <<'PY'
+          from linux_tool_install import packages, detected_bounded
+          from tool_manager import find_tool
+          from app_paths import DATA_ROOT
+          for p in packages():
+              paths = detected_bounded(p)
+              assert len(paths) == len(p["executables"]), paths
+              for name, path in paths.items():
+                  assert find_tool(name)[0] == str(path), (name, find_tool(name), path)
+          assert (DATA_ROOT / "Tools/dovi_tool").is_file()
+          assert (DATA_ROOT / "Tools/hdr10plus_tool").is_file()
+          PY
+
+      - name: Test uninstall preserves user files
+        env:
+          MEDIA_BUDDY_DATA_DIR: ${{ runner.temp }}/mb-linux-tools-data
+        run: |
+          printf 'preserve\n' > "$MEDIA_BUDDY_DATA_DIR/uninstall-test.txt"
+          sudo dpkg -r media-buddy
+          test ! -e /usr/bin/media-buddy
+          test ! -e /usr/share/applications/media-buddy.desktop
+          test -f "$MEDIA_BUDDY_DATA_DIR/uninstall-test.txt"
+          test -x "$MEDIA_BUDDY_DATA_DIR/Tools/dovi_tool"
+          test -x /usr/lib/jellyfin-ffmpeg/ffmpeg
+
+      - name: Upload DEB and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: Media-Buddy-${{ env.MB_VERSION }}-linux-x64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ env.MB_DEB }}
+            ${{ env.MB_DEB }}.sha256
+            ${{ env.MB_WORK }}/python-dependencies.json
+            ${{ env.MB_WORK }}/installer-build.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

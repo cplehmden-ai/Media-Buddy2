@@ -9,7 +9,10 @@ from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QCheckBox, QPushButton, QProgressBar, QMessageBox)
 from app_paths import APP_ROOT, INSTALL_MARKER
 from gui_i18n import load_languages
-from tool_install import packages, detected_bounded, install, Cancelled
+if sys.platform.startswith("linux"):
+    from linux_tool_install import packages, detected_bounded, install, Cancelled
+else:
+    from tool_install import packages, detected_bounded, install, Cancelled
 
 
 def translator(language=None):
@@ -62,7 +65,10 @@ class ToolDialog(QDialog):
         self.states = {}
         self.busy = False
         layout = QVBoxLayout(self)
-        self.message = QLabel(t("Existing working tools will be reused. Select missing programs to download and install into the Media-Buddy user folder."))
+        self.message = QLabel(t(
+            "Existing working tools will be reused. Jellyfin FFmpeg requires administrator approval; the other tools are installed in your Media-Buddy user folder."
+            if sys.platform.startswith("linux") else
+            "Existing working tools will be reused. Select missing programs to download and install into the Media-Buddy user folder."))
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         for p in self.items:
@@ -186,7 +192,7 @@ class ToolDialog(QDialog):
 
 
 def setup_tools(parent=None, interactive=False, language=None):
-    if sys.platform != "win32" or not INSTALL_MARKER.is_file():
+    if not (sys.platform == "win32" or sys.platform.startswith("linux")) or not INSTALL_MARKER.is_file():
         return
     try:
         ToolDialog(parent, language=language, interactive=interactive).exec()
@@ -195,6 +201,16 @@ def setup_tools(parent=None, interactive=False, language=None):
 
 
 if __name__ == "__main__":
+    if sys.platform.startswith("linux") and "--linux-first-run" in sys.argv:
+        from app_paths import DATA_ROOT, ensure_data_directories
+        marker = DATA_ROOT / ".linux-tools-setup-v1"
+        if marker.is_file():
+            sys.exit(0)
+        ensure_data_directories()
+        app = QApplication([])
+        setup_tools()
+        marker.touch()
+        sys.exit(0)
     app = QApplication([])
     # Inno passes the selected installer language. In-app setup follows GUI language.
     lang = {"german":"de","english":"en"}.get(sys.argv[1] if len(sys.argv)>1 else "")

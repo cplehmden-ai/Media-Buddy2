@@ -139,7 +139,7 @@ class GlobalSettingsPage(QWidget):
         self.tool_refresh=QPushButton(_('Check tools'))
         self.tool_refresh.clicked.connect(self._refresh_tools)
         layout.addWidget(self.tool_refresh)
-        if sys.platform == "win32" and INSTALL_MARKER.is_file():
+        if (sys.platform == "win32" or sys.platform.startswith("linux")) and INSTALL_MARKER.is_file():
             setup=QPushButton(self._setup_label("tool_setup","Install missing tools"))
             setup.clicked.connect(self._setup_missing_tools)
             layout.addWidget(setup)
