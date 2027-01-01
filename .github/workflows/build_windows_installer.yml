@@ -21,7 +21,7 @@ jobs:
           lfs: false
           persist-credentials: false
 
-      - name: Verify installer source revision (Build 02 Fix 04 or newer)
+      - name: Verify installer source revision (Build 02 Fix 06 or newer)
         shell: pwsh
         run: |
           Write-Host "Run $env:GITHUB_RUN_NUMBER, attempt $env:GITHUB_RUN_ATTEMPT; commit $env:GITHUB_SHA"
@@ -34,6 +34,7 @@ jobs:
               $tool -notmatch 'def copy_inheriting_permissions\(' -or $tool -notmatch 'def detected_bounded\(') {
             throw 'Wrong installer source revision: apply the complete Build 02 update and start a new workflow run on the updated branch.'
           }
+          if (-not (Test-Path 'uninstall_credentials.py')) { throw 'Fix 06 credential cleanup helper missing' }
           Write-Host 'Correct standalone 7-Zip extractor and corrected launcher found.'
 
       - name: Set up CPython 3.12 x64
@@ -74,7 +75,7 @@ jobs:
             run_number = $env:GITHUB_RUN_NUMBER
             run_attempt = $env:GITHUB_RUN_ATTEMPT
             run_id = $env:GITHUB_RUN_ID
-            installer_revision = 'Build02-Fix04'
+            installer_revision = 'Build02-Fix06'
           } | ConvertTo-Json
           $buildInfo | Set-Content "$work/stage/app/installer-build.json" -Encoding utf8
           $buildInfo | Set-Content "$work/installer-build.json" -Encoding utf8
@@ -233,7 +234,7 @@ jobs:
         shell: pwsh
         run: |
           $testDir = "$env:MB_WORK\installed test"
-          $p = Start-Process -FilePath $env:MB_SETUP -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=""',"/DIR=`"$testDir`"") -PassThru -Wait
+          $p = Start-Process -FilePath $env:MB_SETUP -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LANG=english','/TASKS=""',"/DIR=`"$testDir`"") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Silent installation failed ($($p.ExitCode))" }
           if (-not (Test-Path "$testDir\Media-Buddy.exe")) { throw 'Launcher not installed' }
           $info = Get-Content "$testDir\app\installer-build.json" -Raw | ConvertFrom-Json
@@ -244,6 +245,44 @@ jobs:
           $env:QT_QPA_PLATFORM = 'offscreen'
           & "$testDir\runtime\python.exe" -B "$env:GITHUB_WORKSPACE\packaging\windows\smoke_test.py"
           if ($LASTEXITCODE -ne 0) { throw 'Installed application smoke test failed' }
+
+      - name: Test Start menu shortcuts and non-destructive silent uninstall
+        shell: pwsh
+        run: |
+          $testDir = "$env:MB_WORK\installed test"
+          $group = Join-Path ([Environment]::GetFolderPath('Programs')) 'Media-Buddy'
+          foreach ($shortcut in @('Media-Buddy.lnk','Uninstall Media-Buddy.lnk')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $group $shortcut))) {
+              throw "Missing Start menu shortcut: $shortcut"
+            }
+          }
+          if (-not (Test-Path "$testDir\app\uninstall_credentials.py")) { throw 'Cleanup helper missing from install' }
+          $data = Join-Path $env:LOCALAPPDATA 'Media-Buddy'
+          $markers = @()
+          foreach ($folder in @('Log','Cache','Tools','models')) {
+            $dir = Join-Path $data $folder
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $marker = Join-Path $dir "uninstall-test-$env:GITHUB_RUN_ID.txt"
+            Set-Content -LiteralPath $marker -Value 'must survive normal uninstall'
+            $markers += $marker
+          }
+          $settings = Join-Path $data 'Media-Buddy.json'
+          if (-not (Test-Path -LiteralPath $settings)) { Set-Content -LiteralPath $settings -Value '{}' }
+          $hash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
+          $uninstaller = Get-ChildItem -LiteralPath $testDir -Filter 'unins*.exe' -File | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Uninstaller is missing' }
+          $p = Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Silent uninstall failed ($($p.ExitCode))" }
+          if (Test-Path "$testDir\Media-Buddy.exe") { throw 'Program was not removed' }
+          foreach ($shortcut in @('Media-Buddy.lnk','Uninstall Media-Buddy.lnk')) {
+            if (Test-Path -LiteralPath (Join-Path $group $shortcut)) { throw "Shortcut remained: $shortcut" }
+          }
+          foreach ($marker in $markers) {
+            if (-not (Test-Path -LiteralPath $marker)) { throw "User data was unexpectedly removed: $marker" }
+            Remove-Item -LiteralPath $marker
+          }
+          if ((Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash -ne $hash) { throw 'User configuration changed during normal uninstall' }
+          Write-Host 'Both shortcuts were removed; configuration, logs, cache, tools and models were preserved.'
 
       - name: Upload test installer and checksum
         uses: actions/upload-artifact@v6
