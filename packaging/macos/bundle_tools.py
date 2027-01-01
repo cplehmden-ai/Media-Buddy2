@@ -105,6 +105,13 @@ class Bundle:
                 prefix = hashlib.sha256(str(src).encode()).hexdigest()[:10]
                 dest = dest.with_name(prefix + "-" + dest.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        # Homebrew bottles may mark binaries read-only. When reworking an
+        # already staged file, grant write access before copy2 opens it.
+        # Never chmod the original Homebrew keg.
+        if dest.exists():
+            if dest.is_symlink() or not dest.is_file():
+                raise RuntimeError(f"Unexpected staged binary: {dest}")
+            dest.chmod(dest.stat().st_mode | stat.S_IWUSR)
         shutil.copy2(src, dest)
         dest.chmod(dest.stat().st_mode | stat.S_IWUSR)
         self.done[src] = dest
@@ -190,9 +197,18 @@ def main():
     prefix = Path(out("brew", "--prefix", "exiftool")).resolve()
     bundle = Bundle(tools / "exiftool-package", cellar, notices)
     bundle.note(prefix / "libexec/bin/exiftool")
-    shutil.copytree(prefix / "libexec", bundle.base / "libexec", dirs_exist_ok=True)
+    # Native Perl extensions are copied/relocated by copy_macho below.
+    # Do not first populate them as read-only duplicates with copytree.
+    staged_perl = bundle.base / "libexec"
+    shutil.copytree(prefix / "libexec", staged_perl, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("*.bundle"))
+    # copytree preserves directory modes too. Make only the staging tree
+    # owner-writable before adding or rewriting native modules.
+    for directory, _, _ in os.walk(staged_perl):
+        directory = Path(directory)
+        directory.chmod(directory.stat().st_mode | stat.S_IWUSR | stat.S_IXUSR)
     for src in (prefix / "libexec").rglob("*.bundle"):
-        dest = bundle.base / "libexec" / src.relative_to(prefix / "libexec")
+        dest = staged_perl / src.relative_to(prefix / "libexec")
         bundle.copy_macho(src, dest)
     wrapper = tools / "bin/exiftool"
     wrapper.write_text('#!/bin/sh\nset -eu\nroot="$(CDPATH= cd -- "$(dirname -- "$0")/../exiftool-package/libexec" && pwd)"\n'
