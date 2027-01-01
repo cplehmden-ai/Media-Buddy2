@@ -21,7 +21,7 @@ jobs:
           lfs: false
           persist-credentials: false
 
-      - name: Verify installer source revision (Build 02 Fix 06 or newer)
+      - name: Verify installer source revision (Build 02 Fix 07 or newer)
         shell: pwsh
         run: |
           Write-Host "Run $env:GITHUB_RUN_NUMBER, attempt $env:GITHUB_RUN_ATTEMPT; commit $env:GITHUB_SHA"
@@ -35,7 +35,11 @@ jobs:
             throw 'Wrong installer source revision: apply the complete Build 02 update and start a new workflow run on the updated branch.'
           }
           if (-not (Test-Path 'uninstall_credentials.py')) { throw 'Fix 06 credential cleanup helper missing' }
-          Write-Host 'Correct standalone 7-Zip extractor and corrected launcher found.'
+          $iss = Get-Content -Raw packaging/windows/MediaBuddy.iss
+          if ($iss -notmatch 'procedure RemoveProgramCaches' -or $iss -notmatch 'photo_models\.json') {
+            throw 'Fix 07 uninstall cleanup is missing'
+          }
+          Write-Host 'Correct standalone 7-Zip extractor, corrected launcher and Fix 07 cleanup found.'
 
       - name: Set up CPython 3.12 x64
         uses: actions/setup-python@v6
@@ -75,7 +79,7 @@ jobs:
             run_number = $env:GITHUB_RUN_NUMBER
             run_attempt = $env:GITHUB_RUN_ATTEMPT
             run_id = $env:GITHUB_RUN_ID
-            installer_revision = 'Build02-Fix06'
+            installer_revision = 'Build02-Fix07'
           } | ConvertTo-Json
           $buildInfo | Set-Content "$work/stage/app/installer-build.json" -Encoding utf8
           $buildInfo | Set-Content "$work/installer-build.json" -Encoding utf8
@@ -246,7 +250,7 @@ jobs:
           & "$testDir\runtime\python.exe" -B "$env:GITHUB_WORKSPACE\packaging\windows\smoke_test.py"
           if ($LASTEXITCODE -ne 0) { throw 'Installed application smoke test failed' }
 
-      - name: Test Start menu shortcuts and non-destructive silent uninstall
+      - name: Test Start menu shortcuts, cache cleanup and non-destructive silent uninstall
         shell: pwsh
         run: |
           $testDir = "$env:MB_WORK\installed test"
@@ -269,11 +273,30 @@ jobs:
           $settings = Join-Path $data 'Media-Buddy.json'
           if (-not (Test-Path -LiteralPath $settings)) { Set-Content -LiteralPath $settings -Value '{}' }
           $hash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
+          $manifest = Join-Path $data 'photo_models.json'
+          if (-not (Test-Path -LiteralPath $manifest)) { Set-Content -LiteralPath $manifest -Value '{}' }
+          $manifestHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+          $cachePaths = @(
+            "$testDir\__pycache__",
+            "$testDir\app\__pycache__",
+            "$testDir\app\photo_lab\__pycache__",
+            "$testDir\runtime\Lib\site-packages\fix07-test\nested\__pycache__"
+          )
+          foreach ($dir in $cachePaths) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $dir 'fix07-test.pyc') -Value 'generated cache'
+          }
           $uninstaller = Get-ChildItem -LiteralPath $testDir -Filter 'unins*.exe' -File | Select-Object -First 1
           if (-not $uninstaller) { throw 'Uninstaller is missing' }
           $p = Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Silent uninstall failed ($($p.ExitCode))" }
           if (Test-Path "$testDir\Media-Buddy.exe") { throw 'Program was not removed' }
+          foreach ($dir in $cachePaths) {
+            if (Test-Path -LiteralPath $dir) { throw "Generated Python cache remained: $dir" }
+          }
+          if (Test-Path -LiteralPath "$testDir\app") { throw 'Application directory remained after cache cleanup' }
+          if (Test-Path -LiteralPath "$testDir\runtime") { throw 'Runtime directory remained after cache cleanup' }
+          if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ne $manifestHash) { throw 'Model manifest changed during normal uninstall' }
           foreach ($shortcut in @('Media-Buddy.lnk','Uninstall Media-Buddy.lnk')) {
             if (Test-Path -LiteralPath (Join-Path $group $shortcut)) { throw "Shortcut remained: $shortcut" }
           }

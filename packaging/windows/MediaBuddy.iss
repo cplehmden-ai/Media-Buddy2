@@ -216,16 +216,80 @@ begin
       AddFailure(Path);
 end;
 
+{ Only the installed application/runtime trees are traversed. Never follow
+  junctions or symlinks, and never delete unrelated nonempty directories. }
+procedure RemoveProgramCaches(const Path: String);
+var
+  Info: TFindRec;
+  Child: String;
+begin
+  if not DirExists(Path) then
+    Exit;
+  if IsRedirectedDirectory(Path) then
+  begin
+    AddFailure(Path);
+    Exit;
+  end;
+  if FindFirst(AddBackslash(Path) + '*', Info) then
+  begin
+    try
+      repeat
+        if (Info.Name <> '.') and (Info.Name <> '..') and
+           ((Info.Attributes and $10) <> 0) then
+        begin
+          Child := AddBackslash(Path) + Info.Name;
+          if (Info.Attributes and $400) = 0 then
+          begin
+            if CompareText(Info.Name, '__pycache__') = 0 then
+              RemoveLocalDirectory(Child)
+            else
+              RemoveProgramCaches(Child);
+          end;
+        end;
+      until not FindNext(Info);
+    finally
+      FindClose(Info);
+    end;
+  end;
+  { Cache removal can leave parents empty; preserve any unknown files. }
+  RemoveDir(Path);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Root: String;
   ExitCode: Integer;
 begin
-  if UninstallSilent then
+  if CurUninstallStep = usPostUninstall then
+  begin
+    { Program caches are disposable even on ordinary/silent uninstall.
+      Do not traverse redirected installations. }
+    Root := ExpandConstant('{app}');
+    if IsRedirectedDirectory(Root) then
+      AddFailure(Root)
+    else
+    begin
+      RemoveLocalDirectory(Root + '\__pycache__');
+      RemoveProgramCaches(Root + '\app');
+      RemoveProgramCaches(Root + '\runtime');
+      RemoveDir(Root);
+    end;
+    if (CleanupFailures <> '') and not UninstallSilent then
+      MsgBox(CustomMessage('CleanupIncomplete') + CleanupFailures, mbError, MB_OK);
     Exit;
+  end;
 
   if CurUninstallStep = usUninstall then
   begin
+    Root := ExpandConstant('{app}');
+    if not IsRedirectedDirectory(Root) then
+    begin
+      RemoveLocalDirectory(Root + '\__pycache__');
+      RemoveProgramCaches(Root + '\app');
+      RemoveProgramCaches(Root + '\runtime');
+    end;
+    if UninstallSilent then
+      Exit;
     if not (RemoveSettings or RemoveTools or RemoveModels) then
       Exit;
 
@@ -267,6 +331,7 @@ begin
       RemoveLocalDirectory(Root + '\photo_lab');
       RemoveLocalDirectory(Root + '\Log');
       RemoveLocalDirectory(Root + '\Cache');
+      RemoveLocalDirectory(Root + '\__pycache__');
 
       if RegKeyExists(HKCU, 'Software\BuddyTools\Media-Buddy-V2') then
         if not RegDeleteKeyIncludingSubkeys(HKCU, 'Software\BuddyTools\Media-Buddy-V2') then
@@ -275,13 +340,14 @@ begin
     if RemoveTools then
       RemoveLocalDirectory(Root + '\Tools');
     if RemoveModels then
+    begin
       RemoveLocalDirectory(Root + '\models');
+      RemoveLocalFile(Root + '\photo_models.json');
+    end;
 
     { Remove the root only if empty. Unknown files and folders are preserved. }
     if DirExists(Root) then
       RemoveDir(Root);
   end;
 
-  if (CurUninstallStep = usPostUninstall) and (CleanupFailures <> '') then
-    MsgBox(CustomMessage('CleanupIncomplete') + CleanupFailures, mbError, MB_OK);
 end;
