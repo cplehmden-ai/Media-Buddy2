@@ -111,10 +111,11 @@ jobs:
           MEDIA_BUDDY_DATA_DIR: ${{ runner.temp }}/mb-linux-tools-data
         run: |
           /opt/media-buddy/runtime/bin/python -B /opt/media-buddy/app/linux_tool_install.py --verify-portable
-          /opt/media-buddy/runtime/bin/python -B - <<'PY'
+          /opt/media-buddy/runtime/bin/python -I -B - <<'PY'
           from linux_tool_install import packages, detected_bounded
           from tool_manager import find_tool
-          from app_paths import DATA_ROOT
+          from app_paths import APP_ROOT, DATA_ROOT
+          assert str(APP_ROOT) == "/opt/media-buddy/app", APP_ROOT
           for p in packages():
               paths = detected_bounded(p)
               assert len(paths) == len(p["executables"]), paths
