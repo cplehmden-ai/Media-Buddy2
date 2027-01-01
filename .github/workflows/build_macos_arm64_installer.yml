@@ -1,0 +1,181 @@
+name: Build Media-Buddy macOS ARM64 Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+    steps:
+      - name: Checkout (without large models)
+        uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: arm64
+
+      - name: Install build dependencies and native tools
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          python -m pip install "Nuitka==4.4.3" ordered-set zstandard uv
+          brew install ffmpeg-full mkvtoolnix mpv exiftool
+          brew list --versions ffmpeg-full mkvtoolnix mpv exiftool
+
+      - name: Prepare private portable Python
+        run: |
+          set -eu
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/mb-python"
+          export UV_PYTHON_INSTALL_BIN=0
+          uv python install 3.12
+          py="$(uv python find --managed-python 3.12)"
+          root="$("$py" -I -c 'import sys; print(sys.base_prefix)')"
+          "$py" -I -m pip --version || "$py" -I -m ensurepip
+          echo "MB_PYTHON_ROOT=$root" >> "$GITHUB_ENV"
+          "$py" --version
+
+      - name: Validate core build with dummy keys
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform darwin --arch arm64 --test-keys
+          --output-dir "${{ runner.temp }}/mb-macos-core-test"
+
+      - name: Compile core with repository secrets
+        env:
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+        run: >-
+          python tools/mb_core/build_mb_core.py
+          --platform darwin --arch arm64
+          --output-dir "${{ runner.temp }}/mb-macos-core"
+
+      - name: Stage native app bundle and isolated Python
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/mb-macos-build"
+          mkdir -p "$work/dist"
+          python packaging/macos/stage_macos.py --root "$work/stage" \
+            --core-dir "$RUNNER_TEMP/mb-macos-core" --python-root "$MB_PYTHON_ROOT"
+          echo "MB_WORK=$work" >> "$GITHUB_ENV"
+          echo "MB_VERSION=$(cat "$work/version.txt")" >> "$GITHUB_ENV"
+
+      - name: Bundle tools and relocate shared libraries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          app="$MB_WORK/stage/Media-Buddy.app"
+          python packaging/macos/bundle_tools.py \
+            --tools "$app/Contents/Resources/app/Tools" \
+            --report "$MB_WORK/tool-sources.json"
+          python packaging/macos/check_macho.py "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+
+      - name: Build drag-and-drop disk image
+        run: |
+          set -eu
+          ln -s /Applications "$MB_WORK/stage/Applications"
+          dmg="$MB_WORK/dist/Media-Buddy-${MB_VERSION}-macOS-arm64-run-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}.dmg"
+          hdiutil create -volname "Media-Buddy" -srcfolder "$MB_WORK/stage" -format UDZO -ov "$dmg"
+          hdiutil verify "$dmg"
+          (cd "$(dirname "$dmg")" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+          echo "MB_DMG=$dmg" >> "$GITHUB_ENV"
+
+      - name: Copy from DMG to relocated application directory
+        run: |
+          set -eu
+          mount="$MB_WORK/mount"
+          mkdir -p "$mount" "$MB_WORK/relocation test"
+          hdiutil attach "$MB_DMG" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          test -L "$mount/Applications"
+          ditto "$mount/Media-Buddy.app" "$MB_WORK/relocation test/Media-Buddy.app"
+          echo "MB_INSTALLED=$MB_WORK/relocation test/Media-Buddy.app" >> "$GITHUB_ENV"
+
+      - name: Verify native launcher, runtime, GUI, models and tools
+        env:
+          MEDIA_BUDDY_DATA_DIR: ${{ runner.temp }}/mb-macos-gui-data
+          QT_QPA_PLATFORM: offscreen
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          set -eu
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          unset PYTHONPATH PYTHONHOME DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+          codesign --verify --strict "$MB_INSTALLED"
+          "$MB_INSTALLED/Contents/MacOS/Media-Buddy" --verify-runtime
+          "$MB_INSTALLED/Contents/Resources/runtime/bin/python3.12" -I -B packaging/macos/smoke_test.py
+
+      - name: Test full FFmpeg software encoders and VideoToolbox availability
+        run: |
+          set -eu
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          tools="$MB_INSTALLED/Contents/Resources/app/Tools/bin"
+          ff="$tools/ffmpeg"
+          "$ff" -hide_banner -encoders > "$MB_WORK/ffmpeg-encoders.txt"
+          "$ff" -hide_banner -decoders > "$MB_WORK/ffmpeg-decoders.txt"
+          "$ff" -hide_banner -filters > "$MB_WORK/ffmpeg-filters.txt"
+          "$ff" -hide_banner -hwaccels > "$MB_WORK/ffmpeg-hwaccels.txt"
+          for encoder in libx264 libx265 libsvtav1 eac3 ac3 aac flac libmp3lame libopus h264_videotoolbox hevc_videotoolbox; do
+            grep -w "$encoder" "$MB_WORK/ffmpeg-encoders.txt"
+          done
+          for filter in scale zscale tonemap loudnorm dynaudnorm; do
+            grep -w "$filter" "$MB_WORK/ffmpeg-filters.txt"
+          done
+          for encoder in libx264 libx265 libsvtav1; do
+            "$ff" -nostdin -hide_banner -loglevel error -y \
+              -f lavfi -i testsrc2=size=128x128:rate=25 -frames:v 8 -pix_fmt yuv420p \
+              -c:v "$encoder" -f matroska "$MB_WORK/$encoder.mkv"
+            "$tools/ffprobe" -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1 "$MB_WORK/$encoder.mkv"
+            "$ff" -nostdin -hide_banner -loglevel error -i "$MB_WORK/$encoder.mkv" -f null -
+          done
+          cat "$MB_WORK/ffmpeg-hwaccels.txt"
+          # Hosted VMs may expose no actual video encoder devices.
+          # Real VideoToolbox encode is informative, not a build requirement.
+          for encoder in h264_videotoolbox hevc_videotoolbox; do
+            if "$ff" -nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x128:rate=25 \
+              -frames:v 8 -c:v "$encoder" -f null -; then
+              echo "$encoder: encode succeeded"
+            else
+              echo "$encoder: hardware not accessible on this runner"
+            fi
+          done
+
+      - name: Upload DMG and checksum
+        uses: actions/upload-artifact@v6
+        with:
+          name: Media-Buddy-${{ env.MB_VERSION }}-macOS-arm64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ env.MB_DMG }}
+            ${{ env.MB_DMG }}.sha256
+            ${{ env.MB_WORK }}/python-dependencies.json
+            ${{ env.MB_WORK }}/installer-build.json
+            ${{ env.MB_WORK }}/tool-sources.json
+            ${{ env.MB_WORK }}/ffmpeg-encoders.txt
+            ${{ env.MB_WORK }}/ffmpeg-decoders.txt
+            ${{ env.MB_WORK }}/ffmpeg-filters.txt
+            ${{ env.MB_WORK }}/ffmpeg-hwaccels.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
