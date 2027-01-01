@@ -2,12 +2,30 @@ name: Build Media-Buddy macOS ARM64 Installer
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      TVDB_API_KEY:
+        required: true
+      TMDB_API_KEY:
+        required: true
+      FANART_TV_API_KEY:
+        required: true
+      LASTFM_API_KEY:
+        required: true
+      THEAUDIODB_API_KEY:
+        required: true
+    outputs:
+      artifact_id:
+        description: ID of the tested installer artifact
+        value: ${{ jobs.macos-arm64.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 jobs:
   macos-arm64:
+    outputs:
+      artifact_id: ${{ steps.tested_artifact.outputs.artifact-id }}
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -163,6 +181,7 @@ jobs:
           done
 
       - name: Upload DMG and checksum
+        id: tested_artifact
         uses: actions/upload-artifact@v6
         with:
           name: Media-Buddy-${{ env.MB_VERSION }}-macOS-arm64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}

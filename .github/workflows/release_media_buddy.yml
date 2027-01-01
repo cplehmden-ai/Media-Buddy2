@@ -1,0 +1,132 @@
+name: Release Media-Buddy (all platforms)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact FILE_VERSION from version.py (e.g. 2.0.1.0). Publishes a public release after all tests pass.'
+        required: true
+        default: '2.0.1.0'
+        type: string
+
+permissions:
+  contents: read
+
+# Prevent concurrent releases from racing to publish the same version.
+concurrency:
+  group: media-buddy-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+      - name: Validate release version, branch and tag
+        run: python3 packaging/release/release.py preflight
+
+  # Request the scarce macOS runner as early as possible. All five platform
+  # jobs depend only on preflight and can be dispatched in parallel.
+  macos_arm64:
+    needs: preflight
+    uses: ./.github/workflows/build_macos_arm64_installer.yml
+    secrets:
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+  windows_x64:
+    needs: preflight
+    uses: ./.github/workflows/build_windows_installer.yml
+    secrets:
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+  linux_x64:
+    needs: preflight
+    uses: ./.github/workflows/build_linux_installer.yml
+    secrets:
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+  linux_arm64:
+    needs: preflight
+    uses: ./.github/workflows/build_linux_arm64_installer.yml
+    secrets:
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+  windows_arm64_hybrid:
+    needs: preflight
+    uses: ./.github/workflows/build_windows_arm64_hybrid_installer.yml
+    secrets:
+      TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      FANART_TV_API_KEY: ${{ secrets.FANART_TV_API_KEY }}
+      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+      THEAUDIODB_API_KEY: ${{ secrets.THEAUDIODB_API_KEY }}
+
+  publish:
+    needs: [macos_arm64, windows_x64, linux_x64, linux_arm64, windows_arm64_hybrid]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_MACOS: ${{ needs.macos_arm64.outputs.artifact_id }}
+      ARTIFACT_WINDOWS: ${{ needs.windows_x64.outputs.artifact_id }}
+      ARTIFACT_LINUX: ${{ needs.linux_x64.outputs.artifact_id }}
+      ARTIFACT_LINUX_ARM: ${{ needs.linux_arm64.outputs.artifact_id }}
+      ARTIFACT_WINDOWS_ARM: ${{ needs.windows_arm64_hybrid.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Ensure five distinct tested artifact IDs
+        run: |
+          python3 - <<'PY'
+          import os
+          ids = [os.environ[k] for k in ("ARTIFACT_MACOS", "ARTIFACT_WINDOWS", "ARTIFACT_LINUX", "ARTIFACT_LINUX_ARM", "ARTIFACT_WINDOWS_ARM")]
+          assert len(set(ids)) == 5 and all(s.isdigit() and int(s)>0 for s in ids), ids
+          print("Five distinct tested artifacts are ready.")
+          PY
+
+      - name: Retrieve exact tested installers
+        uses: actions/download-artifact@v7
+        with:
+          artifact-ids: ${{ env.ARTIFACT_MACOS }},${{ env.ARTIFACT_WINDOWS }},${{ env.ARTIFACT_LINUX }},${{ env.ARTIFACT_LINUX_ARM }},${{ env.ARTIFACT_WINDOWS_ARM }}
+          path: ${{ runner.temp }}/mb-release-artifacts
+          merge-multiple: false
+
+      - name: Verify commit, version, SHA-256 and prepare clean release filenames
+        run: |
+          python3 packaging/release/release.py collect \
+            --artifacts "$RUNNER_TEMP/mb-release-artifacts" \
+            --output "$RUNNER_TEMP/mb-release-assets"
+
+      - name: Upload to draft, verify remote assets, then publish
+        run: |
+          python3 packaging/release/release.py publish \
+            --output "$RUNNER_TEMP/mb-release-assets"

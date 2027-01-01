@@ -2,12 +2,30 @@ name: Build Media-Buddy Windows ARM64 Hybrid Installer
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      TVDB_API_KEY:
+        required: true
+      TMDB_API_KEY:
+        required: true
+      FANART_TV_API_KEY:
+        required: true
+      LASTFM_API_KEY:
+        required: true
+      THEAUDIODB_API_KEY:
+        required: true
+    outputs:
+      artifact_id:
+        description: ID of the tested installer artifact
+        value: ${{ jobs.verify-arm64.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 jobs:
   build-x64-runtime:
+    outputs:
+      candidate_id: ${{ steps.candidate.outputs.artifact-id }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -159,6 +177,7 @@ jobs:
           "$hash  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ascii
 
       - name: Transfer unverified setup to the ARM64 test job
+        id: candidate
         uses: actions/upload-artifact@v6
         with:
           name: windows-arm64-hybrid-candidate-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
@@ -169,10 +188,12 @@ jobs:
             ${{ env.MB_WORK }}/installer-build.json
             ${{ env.MB_WORK }}/windows-arm64-tools.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
 
   verify-arm64:
+    outputs:
+      artifact_id: ${{ steps.tested_artifact.outputs.artifact-id }}
     needs: build-x64-runtime
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -189,7 +210,7 @@ jobs:
       - name: Download candidate installer
         uses: actions/download-artifact@v7
         with:
-          name: windows-arm64-hybrid-candidate-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-x64-runtime.outputs.candidate_id }}
           path: ${{ runner.temp }}/mb-arm-candidate
 
       - name: Verify checksum and install on native Windows ARM64
@@ -367,6 +388,7 @@ jobs:
           Write-Host 'Both shortcuts were removed; configuration, logs, cache, tools and models were preserved.'
 
       - name: Upload ARM-tested installer and checksum
+        id: tested_artifact
         uses: actions/upload-artifact@v6
         with:
           name: Media-Buddy-windows-arm64-hybrid-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}

@@ -2,12 +2,30 @@ name: Build Media-Buddy Linux x64 Installer
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      TVDB_API_KEY:
+        required: true
+      TMDB_API_KEY:
+        required: true
+      FANART_TV_API_KEY:
+        required: true
+      LASTFM_API_KEY:
+        required: true
+      THEAUDIODB_API_KEY:
+        required: true
+    outputs:
+      artifact_id:
+        description: ID of the tested installer artifact
+        value: ${{ jobs.linux-x64.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 jobs:
   linux-x64:
+    outputs:
+      artifact_id: ${{ steps.tested_artifact.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -138,6 +156,7 @@ jobs:
           test -x /usr/lib/jellyfin-ffmpeg/ffmpeg
 
       - name: Upload DEB and checksum
+        id: tested_artifact
         uses: actions/upload-artifact@v6
         with:
           name: Media-Buddy-${{ env.MB_VERSION }}-linux-x64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}

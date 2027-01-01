@@ -2,12 +2,30 @@ name: Build Media-Buddy Windows x64 Installer
 
 on:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      TVDB_API_KEY:
+        required: true
+      TMDB_API_KEY:
+        required: true
+      FANART_TV_API_KEY:
+        required: true
+      LASTFM_API_KEY:
+        required: true
+      THEAUDIODB_API_KEY:
+        required: true
+    outputs:
+      artifact_id:
+        description: ID of the tested installer artifact
+        value: ${{ jobs.windows-x64.outputs.artifact_id }}
 
 permissions:
   contents: read
 
 jobs:
   windows-x64:
+    outputs:
+      artifact_id: ${{ steps.tested_artifact.outputs.artifact-id }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -308,6 +326,7 @@ jobs:
           Write-Host 'Both shortcuts were removed; configuration, logs, cache, tools and models were preserved.'
 
       - name: Upload test installer and checksum
+        id: tested_artifact
         uses: actions/upload-artifact@v6
         with:
           name: Media-Buddy-${{ env.MB_VERSION }}-windows-x64-Installer-run-${{ github.run_number }}-attempt-${{ github.run_attempt }}
