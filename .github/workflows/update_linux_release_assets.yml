@@ -1,0 +1,67 @@
+name: Update Linux Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Existing public release version (exact FILE_VERSION)'
+        default: '2.0.1.0'
+        required: true
+        type: string
+      linux_x64_run_id:
+        description: 'Successful standalone Linux x64 build run ID or run URL'
+        required: true
+        type: string
+      linux_arm64_run_id:
+        description: 'Successful standalone Linux ARM64 build run ID or run URL'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-buddy-release
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      LINUX_X64_RUN: ${{ inputs.linux_x64_run_id }}
+      LINUX_ARM64_RUN: ${{ inputs.linux_arm64_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Identify exactly two successful Linux build artifacts
+        run: python3 packaging/release/update_linux_assets.py prepare
+
+      - name: Retrieve tested x64 installer
+        uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.MB_X64_RUN_ID }}
+          artifact-ids: ${{ env.MB_X64_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/mb-linux-update/x64
+          merge-multiple: false
+
+      - name: Retrieve tested ARM64 installer
+        uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.MB_ARM64_RUN_ID }}
+          artifact-ids: ${{ env.MB_ARM64_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/mb-linux-update/arm64
+          merge-multiple: false
+
+      - name: Verify DEBs and update only Linux assets and release metadata
+        run: python3 packaging/release/update_linux_assets.py update --root "$RUNNER_TEMP/mb-linux-update"
