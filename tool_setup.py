@@ -67,7 +67,7 @@ class ToolDialog(QDialog):
         layout = QVBoxLayout(self)
         self.message = QLabel(t(
             "Existing working tools will be reused. Jellyfin FFmpeg requires administrator approval; the other tools are installed in your Media-Buddy user folder."
-            if sys.platform.startswith("linux") else
+            if sys.platform.startswith("linux") and any(p["id"] == "jellyfin_ffmpeg" for p in self.items) else
             "Existing working tools will be reused. Select missing programs to download and install into the Media-Buddy user folder."))
         self.message.setWordWrap(True)
         layout.addWidget(self.message)

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -21,12 +22,22 @@ JELLYFIN = Path("/usr/lib/jellyfin-ffmpeg")
 HELPER = Path("/opt/media-buddy/install-jellyfin-ffmpeg")
 
 
+def supports_native_jellyfin():
+    # The pinned Jellyfin .deb is for Ubuntu noble only. On other releases
+    # use the distribution's FFmpeg or a manually configured native build.
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return False
+    return (release.get("UBUNTU_CODENAME") or release.get("VERSION_CODENAME")) == "noble"
+
+
 def packages():
     doc = json.loads(MANIFEST.read_text(encoding="utf-8"))
     arch = {"x86_64": "x64", "aarch64": "arm64"}.get(os.uname().machine)
     if arch is None or doc["schema"] != 1 or doc["platform"] != f"linux-{arch}":
         raise ValueError("Invalid Linux tool manifest")
-    return doc["packages"]
+    return [p for p in doc["packages"] if p["id"] != "jellyfin_ffmpeg" or supports_native_jellyfin()]
 
 
 def detected(package):
@@ -69,6 +80,8 @@ def detected_bounded(package, cancel=None):
 
 def install_native(package, progress, cancel):
     check_cancel(cancel)
+    if not supports_native_jellyfin():
+        raise RuntimeError("The bundled Jellyfin package is only for Ubuntu 24.04 (noble). Use your distribution FFmpeg.")
     progress("download", 0, 0)
     if not HELPER.is_file() or not shutil.which("pkexec"):
         raise RuntimeError("Native Jellyfin installation requires the installed helper and PolicyKit.")

@@ -49,7 +49,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3.12 python3.12-dev xvfb xauth desktop-file-utils build-essential cmake ninja-build pkg-config clang libclang-dev nasm
-          python -m pip install "Nuitka==4.4.3" ordered-set zstandard
+          python -m pip install "Nuitka==4.4.3" ordered-set zstandard uv
 
       - name: Build native JPEG XL wheel from pinned source
         run: |
@@ -65,6 +65,18 @@ jobs:
           python -m pip wheel --no-deps --no-binary=pyjpegxl \
             --wheel-dir "$RUNNER_TEMP/mb-arm64-wheels" "pyjpegxl==0.3.0"
           ls -l "$RUNNER_TEMP/mb-arm64-wheels"
+
+      - name: Prepare private portable Python
+        run: |
+          set -eu
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/mb-python"
+          export UV_PYTHON_INSTALL_BIN=0
+          uv python install 3.12
+          py="$(uv python find --managed-python 3.12)"
+          root="$("$py" -I -c 'import sys; print(sys.base_prefix)')"
+          "$py" -I -m pip --version || "$py" -I -m ensurepip
+          echo "MB_PYTHON_ROOT=$root" >> "$GITHUB_ENV"
+          "$py" --version
 
       - name: Validate core build with dummy keys
         run: >-
@@ -84,14 +96,14 @@ jobs:
           --platform linux --arch arm64
           --output-dir "${{ runner.temp }}/mb-linux-core"
 
-      - name: Stage application and isolated Python libraries
+      - name: Stage application and private portable Python
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           work="$RUNNER_TEMP/mb-linux-build"
           mkdir -p "$work/dist"
           python packaging/linux/stage_linux.py --arch arm64 --root "$work/package" \
-            --core-dir "$RUNNER_TEMP/mb-linux-core" --wheel-dir "$RUNNER_TEMP/mb-arm64-wheels"
+            --core-dir "$RUNNER_TEMP/mb-linux-core" --python-root "$MB_PYTHON_ROOT" --wheel-dir "$RUNNER_TEMP/mb-arm64-wheels"
           echo "MB_WORK=$work" >> "$GITHUB_ENV"
           echo "MB_VERSION=$(cat "$work/version.txt")" >> "$GITHUB_ENV"
 
@@ -106,6 +118,10 @@ jobs:
           deb="$MB_WORK/dist/Media-Buddy-${MB_VERSION}-linux-arm64-run-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}.deb"
           dpkg-deb --root-owner-group -Zxz --build "$MB_WORK/package" "$deb"
           dpkg-deb --info "$deb"
+          if dpkg-deb -f "$deb" Depends | grep -Eq '(^|[ ,|])python3([.0-9]*)([ ,|(:]|$)'; then
+            echo "Unexpected dependency on system Python" >&2
+            exit 1
+          fi
           test "$(dpkg-deb -f "$deb" Architecture)" = arm64
           (cd "$(dirname "$deb")" && sha256sum "$(basename "$deb")" > "$(basename "$deb").sha256")
           echo "MB_DEB=$deb" >> "$GITHUB_ENV"
@@ -204,6 +220,27 @@ jobs:
           assert (DATA_ROOT / "Tools/dovi_tool").is_file()
           assert (DATA_ROOT / "Tools/hdr10plus_tool").is_file()
           PY
+
+      - name: Test on newer Debian without system Python 3.12
+        run: |
+          set -eu
+          docker run --rm \
+            -v "$MB_DEB:/tmp/media-buddy.deb:ro" \
+            -v "$GITHUB_WORKSPACE/packaging/linux/smoke_test.py:/tmp/mb-smoke-test.py:ro" \
+            debian:trixie-slim sh -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends python3 xvfb xauth fonts-dejavu-core /tmp/media-buddy.deb
+              /usr/bin/python3 -c "import sys; assert sys.version_info[:2] > (3,12); print(sys.version)"
+              test ! -e /usr/bin/python3.12
+              useradd -m mbtest
+              runuser -u mbtest -- env HOME=/home/mbtest MEDIA_BUDDY_DATA_DIR=/home/mbtest/mb-data \
+                QT_QPA_PLATFORM=xcb PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+                xvfb-run -a /opt/media-buddy/runtime/bin/python -I -B /tmp/mb-smoke-test.py
+              /usr/bin/ffmpeg -version
+              /usr/bin/ffprobe -version
+              test ! -e /usr/bin/python3.12
+            '
 
       - name: Test uninstall preserves user files
         env:

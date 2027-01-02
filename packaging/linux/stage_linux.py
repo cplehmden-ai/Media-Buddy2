@@ -1,4 +1,4 @@
-"""Package Media-Buddy on Ubuntu 24.04 amd64 or arm64 with private Python site-packages."""
+"""Package Media-Buddy on Ubuntu 24.04 amd64 or arm64 with a private portable CPython runtime."""
 from __future__ import annotations
 
 import argparse
@@ -37,15 +37,15 @@ TARGETS = {
 
 # Dependencies from the native distribution, not manually unpacked .deb files.
 DEPENDS = (
-    "python3.12", "ca-certificates", "curl", "pkexec", "mkvtoolnix", "mpv", "libimage-exiftool-perl",
+    "libc6", "libstdc++6", "libgcc-s1", "ca-certificates", "curl", "pkexec", "mkvtoolnix", "mpv", "libimage-exiftool-perl",
     "jellyfin-ffmpeg8 | jellyfin-ffmpeg7 | ffmpeg",
-    "libgl1", "libegl1", "libopengl0", "libglib2.0-0t64", "libdbus-1-3",
+    "libgl1", "libegl1", "libopengl0", "libglib2.0-0t64 | libglib2.0-0", "libdbus-1-3",
     "libx11-6", "libx11-xcb1", "libxext6", "libxrender1", "libsm6", "libice6",
     "libfontconfig1", "libfreetype6", "libgomp1", "libxkbcommon0", "libxkbcommon-x11-0",
     "libxcb-cursor0", "libxcb-icccm4", "libxcb-image0", "libxcb-keysyms1",
     "libxcb-render-util0", "libxcb-util1", "libxcb-xinerama0", "libxcb-xinput0",
     "libxcb-randr0", "libxcb-shape0", "libxcb-xfixes0", "libxcb-sync1",
-    "libxcb-render0", "libxcb-shm0", "libxcb1", "libasound2t64", "libpulse0",
+    "libxcb-render0", "libxcb-shm0", "libxcb1", "libasound2t64 | libasound2", "libpulse0",
     "libnss3", "liblensfun1", "liblensfun-data-v1",
 )
 
@@ -127,16 +127,32 @@ def resolve_release(package_id, name, repo, tag, asset_name, executables):
             "homepage": f"https://github.com/{repo}"}
 
 
-def stage_runtime(runtime, report, wheel_dir=None):
-    # Relocatable venv configuration using the distribution's /usr/bin/python3.12.
-    # No absolute build-runner paths or third-party packages in system Python.
-    (runtime / "bin").mkdir(parents=True)
-    for name in ("python", "python3", "python3.12"):
-        (runtime / "bin" / name).symlink_to("/usr/bin/python3.12")
-    (runtime / "pyvenv.cfg").write_text(
-        "home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.12\n")
+def stage_runtime(runtime, report, python_root, wheel_dir=None):
+    # Copy an entire relocatable python-build-standalone distribution.
+    # No system Python, venv or sys.path outside the shipped runtime.
+    shutil.copytree(python_root.resolve(), runtime, symlinks=True)
+    python = runtime / "bin/python3.12"
+    if not python.is_file():
+        raise RuntimeError("Missing portable Python interpreter")
+    for name in ("python", "python3"):
+        path = runtime / "bin" / name
+        if not path.exists():
+            path.symlink_to("python3.12")
+    for p in runtime.rglob("*"):
+        if p.is_symlink() and (os.path.isabs(os.readlink(p)) or
+                               not p.resolve().is_relative_to(runtime)):
+            raise RuntimeError(f"Non-relocatable runtime symlink: {p.relative_to(runtime)}")
+    if (runtime / "pyvenv.cfg").exists():
+        raise RuntimeError("A base Python distribution is required, not a venv")
+    subprocess.run([str(python), "-I", "-B", "-c",
+        "import pathlib, sys, sysconfig; "
+        "r=pathlib.Path(sys.argv[1]); "
+        "assert sys.version_info[:2] == (3,12); "
+        "assert pathlib.Path(sys.base_prefix).resolve() == r; "
+        "assert pathlib.Path(sysconfig.get_path('stdlib')).resolve().is_relative_to(r)",
+        str(runtime.resolve())], check=True)
     site = runtime / "lib/python3.12/site-packages"
-    site.mkdir(parents=True)
+    site.mkdir(parents=True, exist_ok=True)
     # All Media-Buddy UI is PySide6. OpenCV's GUI wheel injects its own Qt5
     # xcb plugin path on Linux, which can crash the Qt6 application.
     root_requirements = (ROOT / "requirements.txt").read_text()
@@ -146,7 +162,7 @@ def stage_runtime(runtime, report, wheel_dir=None):
         raise RuntimeError("Expected opencv-contrib-python in requirements.txt")
     linux_requirements = report.parent / "requirements-linux.txt"
     linux_requirements.write_text(requirements)
-    command = [sys.executable, "-m", "pip", "install", "--only-binary=:all:",
+    command = [str(python), "-I", "-m", "pip", "install", "--only-binary=:all:",
                "--no-compile", "--target", str(site), "--report", str(report)]
     if wheel_dir is not None:
         # ARM64 pyjpegxl 0.3.0 is built from its source distribution by CI.
@@ -167,6 +183,7 @@ def main():
     parser.add_argument("--core-dir", required=True, type=Path)
     parser.add_argument("--arch", choices=TARGETS, default="x64")
     parser.add_argument("--wheel-dir", type=Path)
+    parser.add_argument("--python-root", required=True, type=Path)
     args = parser.parse_args()
     machine, deb_arch, releases = TARGETS[args.arch]
     if args.arch == "arm64":
@@ -178,7 +195,7 @@ def main():
         raise RuntimeError(f"Linux {machine} CPython 3.12 required")
     app = root / "opt/media-buddy/app"
     version = stage_app(app, args.core_dir.resolve())
-    stage_runtime(app.parent / "runtime", root.parent / "python-dependencies.json", args.wheel_dir)
+    stage_runtime(app.parent / "runtime", root.parent / "python-dependencies.json", args.python_root, args.wheel_dir)
     packages = [resolve_release(*r) for r in releases]
     (app / "linux_tools.json").write_text(json.dumps({"schema": 1, "platform": f"linux-{args.arch}",
                                                      "packages": packages}, indent=2) + "\n")
@@ -214,7 +231,8 @@ def main():
         " Graphical application for video, audio and photo processing.\n"
     )
     (meta / "control").write_text(control)
-    info = {"installer_revision": "Linux-Build01", "architecture": args.arch, "commit": os.environ.get("GITHUB_SHA", ""),
+    info = {"installer_revision": "Linux-Build02", "python_runtime": "python-build-standalone",
+            "python": subprocess.check_output([str(app.parent / "runtime/bin/python"), "--version"], text=True).strip(), "architecture": args.arch, "commit": os.environ.get("GITHUB_SHA", ""),
             "run_number": os.environ.get("GITHUB_RUN_NUMBER", ""), "run_id": os.environ.get("GITHUB_RUN_ID", "")}
     for path in (app / "installer-build.json", root.parent / "installer-build.json"):
         path.write_text(json.dumps(info, indent=2) + "\n")
